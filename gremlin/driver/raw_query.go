@@ -64,9 +64,12 @@ func (rq *RawQuery) ToList() ([]*gremlingo.Result, error) {
 	return results, nil
 }
 
-// Next fetches one result as an element map. Caveat: elementMap collapses
-// SET-cardinality properties to a single value server-side, so multi-valued
-// properties may arrive truncated; use Model[T] queries for those.
+// Next fetches one result as a property map using the same
+// valueMap(true) + single unfolding By projection as the typed read path:
+// id, label and single-valued properties arrive as bare scalars, and
+// multi-valued properties arrive complete as a list. It deliberately does
+// not use elementMap, which collapses multi-valued properties to the last
+// value written server-side (see the ToMapTraversal comment in query.go).
 func (rq *RawQuery) Next() (*gremlingo.Result, error) {
 	if rq.err != nil {
 		return nil, fmt.Errorf("raw query next label %s: %w", rq.label, rq.err)
@@ -74,7 +77,7 @@ func (rq *RawQuery) Next() (*gremlingo.Result, error) {
 	if rq.traversal == nil {
 		rq.traversal = rq.db.g.V().HasLabel(rq.label)
 	}
-	traversal := rq.traversal.ElementMap()
+	traversal := ToMapTraversal(rq.traversal, nil, true)
 	rq.db.logTraversal(traversal)
 	result, err := traversal.Next()
 	if err != nil {

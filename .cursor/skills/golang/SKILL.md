@@ -54,9 +54,10 @@ Gremlin traversals.
 - Never stack two `By()` modulators on `valueMap()`/`propertyMap()` — 3.8 servers reject the
   traversal outright ("can only have one by modulator", status 87). The read path uses exactly
   one `By(unfoldSingleValueTraversal())`.
-- Keep the map read path on `valueMap(true)` + a single `By`: `elementMap` collapses
-  SET-cardinality properties to one value server-side (verified on 3.8.1) and would silently
-  drop values. Any future switch must keep `cardinality_load_test.go` green deliberately.
+- Keep the map read path on `valueMap(true)` + a single `By` — this includes `RawQuery.Next`
+  (via `ToMapTraversal`): `elementMap` collapses SET-cardinality properties to one value
+  server-side (verified on 3.8.1) and silently drops the rest. Any future switch must keep
+  `cardinality_load_test.go` and `TestRawQueryNextKeepsMultiValuedProperty` green deliberately.
 
 ## Struct Mapping and Tags
 

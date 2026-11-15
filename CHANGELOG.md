@@ -24,6 +24,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   modulator. The `elementMap` migration was evaluated against a 3.8.1 server and rejected:
   `elementMap` collapses SET-cardinality properties to one value server-side, silently
   dropping the rest of every multi-valued property.
+- `RawQuery.Next` now uses that same `valueMap(true)` + single unfolding `By` projection
+  instead of `elementMap`, so it no longer silently drops all but the last value of a
+  multi-valued property. Single-valued properties are unchanged (still bare scalars); only
+  multi-valued properties change shape, from a truncated scalar to the full list. Use
+  `RawQuery.ToList` when you want the raw element with id/label/properties as objects.
 
 ### Added
 

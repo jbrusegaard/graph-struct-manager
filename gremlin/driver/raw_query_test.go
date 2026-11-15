@@ -1,6 +1,7 @@
 package driver_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,9 +40,10 @@ func TestRawQueryRejectsTraversalValues(t *testing.T) {
 	}
 }
 
-// TestRawQueryNextReturnsElementMap smoke-tests the elementMap-backed Next:
-// id, label and the filtered property must all be present in the map.
-func TestRawQueryNextReturnsElementMap(t *testing.T) {
+// TestRawQueryNextReturnsPropertyMap smoke-tests the valueMap-backed Next:
+// id, label and the filtered property must all be present in the map, with
+// single-valued properties unfolded to bare scalars.
+func TestRawQueryNextReturnsPropertyMap(t *testing.T) {
 	db := openTravelerDB(t)
 
 	label := driver.GetLabel[timeTraveler]()
@@ -59,15 +61,59 @@ func TestRawQueryNextReturnsElementMap(t *testing.T) {
 	}
 	row, ok := result.GetInterface().(map[any]any)
 	if !ok {
-		t.Fatalf("Expected elementMap map from Next, got %T", result.GetInterface())
+		t.Fatalf("Expected property map from Next, got %T", result.GetInterface())
 	}
 	if row["name"] != "raw-ok" {
-		t.Errorf("Expected name in elementMap result, got %v", row["name"])
+		t.Errorf("Expected name in Next result, got %v", row["name"])
 	}
 	if row["id"] == nil {
-		t.Error("Expected id key in elementMap result")
+		t.Error("Expected id key in Next result")
 	}
 	if row["label"] != label {
 		t.Errorf("Expected label %q in result, got %v", label, row["label"])
+	}
+}
+
+// TestRawQueryNextKeepsMultiValuedProperty pins the data-loss regression:
+// elementMap collapses a multi-valued property to the last value written,
+// silently dropping the rest. Next must use the same valueMap(true) + single
+// unfolding By projection as the typed read path, so every stored value
+// arrives. A production change back to elementMap fails the list assertion
+// below — deliberately, like cardinality_load_test.go pins the Model[T] path.
+func TestRawQueryNextKeepsMultiValuedProperty(t *testing.T) {
+	db := openTravelerDB(t)
+
+	label := driver.GetLabel[cardinalityMulti]()
+	v := cardinalityMulti{Name: "raw-pair", Tags: []string{"alpha", "beta"}}
+	if err := driver.Create(db, &v); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := db.Label(label).Has("name", "raw-pair").Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, ok := result.GetInterface().(map[any]any)
+	if !ok {
+		t.Fatalf("Expected property map from Next, got %T", result.GetInterface())
+	}
+	values, ok := row["tags"].([]any)
+	if !ok {
+		t.Fatalf(
+			"Expected all stored tags as a list in Next result, got %T (%v)",
+			row["tags"], row["tags"],
+		)
+	}
+	got := make([]string, 0, len(values))
+	for _, value := range values {
+		tag, isStr := value.(string)
+		if !isStr {
+			t.Fatalf("Expected string tag in Next result, got %T (%v)", value, value)
+		}
+		got = append(got, tag)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"alpha", "beta"}) {
+		t.Errorf("Expected tags [alpha beta], got %v", values)
 	}
 }

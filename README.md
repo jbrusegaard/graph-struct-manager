@@ -65,9 +65,9 @@ writes means restoring from a snapshot, not just an earlier binary.
 
 On AWS Neptune, the engine's `materializeProperties` parameter defaults to
 `tokens` for websocket/GraphBinary clients: raw element results (for example
-`RawQuery.Next`) may arrive without properties unless the parameter is set to
-`all`. Typed `Model[T]` queries project properties explicitly and are
-unaffected.
+`RawQuery.ToList`) may arrive without properties unless the parameter is set
+to `all`. Queries that project properties explicitly — typed `Model[T]`
+queries and `RawQuery.Next` (both `valueMap`-based) — are unaffected.
 
 ## Setup
 
