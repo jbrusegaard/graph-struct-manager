@@ -566,7 +566,7 @@ if err := tx.Commit(); err != nil {
 - `InTransaction()` reports whether a driver is bound to a transaction.
 - Transaction support depends on the backing graph database. Plain TinkerGraph
   does not support transactions — use a transaction-capable graph such as
-  `TinkerTransactionGraph` (TinkerPop 3.7+), JanusGraph, or Neptune. The
+  `TinkerTransactionGraph` (TinkerPop 3.8.1+), JanusGraph, or Neptune. The
   bundled `docker-compose.yml` dev server is configured with
   `TinkerTransactionGraph`.
 
