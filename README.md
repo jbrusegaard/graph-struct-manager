@@ -47,16 +47,16 @@ The query builder uses Go generics to provide type-safe operations on vertex typ
 
 ## Requirements
 
-- Go 1.25+
+- Go 1.27+
 - Gremlin 3.7.4
 
 ## Setup
 
 First, define your vertex struct with the required gremlin tags shown below. By default, the vertex label will be your struct name converted to lower snake case. So for this example the created vertex label would be `test_vertex`.
-The GSM expects that types.Vertex will be set as an anonymous struct on the struct in which you are creating a vertex.
+The GSM expects that gsmtypes.Vertex will be set as an anonymous struct on the struct in which you are creating a vertex.
 ```go
 type TestVertex struct {
-    types.Vertex                               // Anonymous embedding required
+    gsmtypes.Vertex                               // Anonymous embedding required
     Name        string   `gremlin:"name"`      // Field with gremlin tag
     Age         int      `gremlin:"age"`
     Email       string   `gremlin:"email"`
@@ -72,7 +72,7 @@ unpacking.
 
 ```go
 type User struct {
-    types.Vertex
+    gsmtypes.Vertex
     Name     string         `gremlin:"name"`
     Email    string         `gremlin:"email"`
     Unmapped map[string]any `gremlin:"-"`
@@ -95,7 +95,7 @@ The `omitempty` option can be added to gremlin tags to skip fields with zero val
 **Syntax:**
 ```go
 type User struct {
-    types.Vertex
+    gsmtypes.Vertex
     Name        string  `gremlin:"name"`                    // Always included
     Email       string  `gremlin:"email,omitempty"`         // Omit if empty string
     Age         int     `gremlin:"age,omitempty"`           // Omit if zero
@@ -130,7 +130,7 @@ newUser := User{
     // Tags is nil - will be omitted if has omitempty
 }
 
-err := GSM.Create(db, &newUser)
+err := driver.Create(db, &newUser)
 // Only "name" and "email" properties will be created in the graph
 // (assuming other fields have omitempty)
 ```
@@ -217,7 +217,7 @@ You can provide a custom label for your vertex by implementing the `Label()` met
 **Example with custom label:**
 ```go
 type User struct {
-    types.Vertex
+    gsmtypes.Vertex
     Name  string `gremlin:"name"`
     Email string `gremlin:"email"`
 }
@@ -255,7 +255,7 @@ type LastModifiedPropertyType interface {
 **Renaming the tracked property:**
 ```go
 type Article struct {
-    types.Vertex
+    gsmtypes.Vertex
     Title     string    `gremlin:"title"`
     UpdatedAt time.Time `gremlin:"updated_at"`
 }
@@ -288,7 +288,7 @@ Edge models opt out the same way:
 
 ```go
 type SubscribesTo struct {
-    types.Edge
+    gsmtypes.Edge
     Weight float64 `gremlin:"weight"`
 }
 
@@ -300,13 +300,13 @@ func (s *SubscribesTo) LastModifiedProperty() string {
 
 With tracking disabled:
 - `Create`, `Save`, `CreateEdge` and `SaveEdge` no longer call `SetVertexLastModified`/`SetEdgeLastModified` automatically, so only values you set explicitly are persisted (through the model's `gremlin` tags).
-- A zero (never-set) `last_modified` field is skipped on struct-based writes even when it is tagged — models embedding `types.Vertex`/`types.Edge` no longer persist `0001-01-01T00:00:00Z` behind your back, so tracking can be disabled for edge models the same way as for vertex models. Fields whose type implements `gsmtypes.SerializerType` are exempt: their value always goes through the serializer, zero included.
+- A zero (never-set) `last_modified` field is skipped on struct-based writes even when it is tagged — models embedding `gsmtypes.Vertex`/`gsmtypes.Edge` no longer persist `0001-01-01T00:00:00Z` behind your back, so tracking can be disabled for edge models the same way as for vertex models. Fields whose type implements `gsmtypes.SerializerType` are exempt: their value always goes through the serializer, zero included.
 - `Query.Update`/`Query.Updates` no longer inject a last-modified property into the update traversal.
 
 **Important notes:**
 - Models that don't implement the interface keep the default `last_modified` behavior, so existing code is unaffected.
 - The property is resolved once per model type from a zero value and cached; the implementation must return a constant that does not depend on receiver state.
-- For struct-based writes (`Create`/`Save`), the persisted property name always comes from the field's `gremlin` tag. If you rename the tracked property, also override `SetVertexLastModified`/`GetVertexLastModified` to use your custom field, or avoid embedding `types.Vertex`'s `last_modified` tag. Either way, a zero `last_modified` field is skipped on struct-based writes whenever it is not the tracked property, so an overridden setter never leaves a `0001-01-01T00:00:00Z` property behind.
+- For struct-based writes (`Create`/`Save`), the persisted property name always comes from the field's `gremlin` tag. If you rename the tracked property, also override `SetVertexLastModified`/`GetVertexLastModified` to use your custom field, or avoid embedding `gsmtypes.Vertex`'s `last_modified` tag. Either way, a zero `last_modified` field is skipped on struct-based writes whenever it is not the tracked property, so an overridden setter never leaves a `0001-01-01T00:00:00Z` property behind.
 
 ### Custom IDs
 
@@ -315,7 +315,7 @@ By default, the graph database automatically generates unique IDs for new vertic
 **Example with custom ID:**
 ```go
 type User struct {
-    types.Vertex
+    gsmtypes.Vertex
     Name  string `gremlin:"name"`
     Email string `gremlin:"email"`
 }
@@ -327,7 +327,7 @@ newUser := User{
 }
 newUser.ID = "custom-user-123" // Set custom ID
 
-err := GSM.Create(db, &newUser)
+err := driver.Create(db, &newUser)
 if err != nil {
     log.Fatal(err)
 }
@@ -363,14 +363,14 @@ type SubscribesTo struct {
 
 ```go
 person := Person{Name: "alice"}
-_ = GSM.Create(db, &person)
+_ = driver.Create(db, &person)
 topic := Topic{Title: "graphs"}
-_ = GSM.Create(db, &topic)
+_ = driver.Create(db, &topic)
 
 sub := SubscribesTo{Weight: 1.5}
-err := GSM.CreateEdge(db, &sub, &person, &topic)   // person -[subscribes_to]-> topic
+err := driver.CreateEdge(db, &sub, &person, &topic)   // person -[subscribes_to]-> topic
 // or with raw IDs:
-err = GSM.CreateEdge(db, &sub, person.ID, topic.ID)
+err = driver.CreateEdge(db, &sub, person.ID, topic.ID)
 ```
 
 Like vertex `Create`, `CreateEdge`:
@@ -385,7 +385,7 @@ Like vertex `Create`, `CreateEdge`:
 
 ```go
 sub.Weight = 3.0
-err := GSM.SaveEdge(db, &sub, &person, &topic) // updates the existing edge
+err := driver.SaveEdge(db, &sub, &person, &topic) // updates the existing edge
 ```
 
 Gremlin cannot re-point an existing edge, so the endpoints are only used on create; updates match the edge by ID and label and leave its endpoints untouched. To move a relationship, delete the edge and create a new one.
@@ -396,22 +396,22 @@ Prefer `Edge[E]` when querying edges — it matches `CreateEdge`/`SaveEdge` and 
 
 ```go
 // Find, Take, ID, Count
-heavy, err := GSM.Edge[SubscribesTo](db).
+heavy, err := driver.Edge[SubscribesTo](db).
     Where("weight", comparator.GT, 2.0).
-    OrderBy("weight", GSM.Desc).
+    OrderBy("weight", driver.Desc).
     Find()
 
-sub, err := GSM.Edge[SubscribesTo](db).ID(edgeID)
+sub, err := driver.Edge[SubscribesTo](db).ID(edgeID)
 
 // Targeted property updates and removals
-err = GSM.Edge[SubscribesTo](db).
+err = driver.Edge[SubscribesTo](db).
     Where("weight", comparator.GT, 2.0).
     Updates(map[string]any{"notes": "heavy subscription"})
 
-err = GSM.Edge[SubscribesTo](db).RemoveProperty("notes")
+err = driver.Edge[SubscribesTo](db).RemoveProperty("notes")
 
 // Delete matching edges
-err = GSM.Edge[SubscribesTo](db).
+err = driver.Edge[SubscribesTo](db).
     Where("weight", comparator.LT, 0.1).
     Delete()
 ```
@@ -422,17 +422,17 @@ Use `From` and `To` to query the edges attached to a specific vertex. Both accep
 
 ```go
 // All subscriptions leaving a person
-subs, err := GSM.Edge[SubscribesTo](db).From(&person).Find()
+subs, err := driver.Edge[SubscribesTo](db).From(&person).Find()
 
 // All subscriptions arriving at a topic
-subs, err = GSM.Edge[SubscribesTo](db).To(&topic).Find()
+subs, err = driver.Edge[SubscribesTo](db).To(&topic).Find()
 
 // The edge(s) between a specific pair of vertices
-sub, err := GSM.Edge[SubscribesTo](db).From(&person).To(&topic).Take()
+sub, err := driver.Edge[SubscribesTo](db).From(&person).To(&topic).Take()
 
 // Chain with the rest of the query builder as usual
-err = GSM.Edge[SubscribesTo](db).From(&person).To(&topic).Delete() // unsubscribe
-heavy, err := GSM.Edge[SubscribesTo](db).
+err = driver.Edge[SubscribesTo](db).From(&person).To(&topic).Delete() // unsubscribe
+heavy, err := driver.Edge[SubscribesTo](db).
     From(&person).
     Where("weight", comparator.GT, 2.0).
     Find()
@@ -468,7 +468,7 @@ Hooks receive the `*GremlinDriver` used for the operation and can abort by retur
 **Example:**
 ```go
 type User struct {
-    types.Vertex
+    gsmtypes.Vertex
     Name   string `gremlin:"name"`
     Status string `gremlin:"status"`
 }
@@ -560,7 +560,7 @@ import (
     // ... other imports
 )
 
-db, err := GSM.Open("ws://localhost:8182")
+db, err := driver.Open("ws://localhost:8182")
 if err != nil {
     log.Fatal(err)
 }
@@ -795,10 +795,10 @@ func NewQuery[T VertexType](db *GremlinDriver) *Query[T]
 **Usage:**
 ```go
 // Create a new query builder for TestVertex
-query := GSM.NewQuery[TestVertex](db)
+query := driver.NewQuery[TestVertex](db)
 
 // Or use the convenience function
-query := GSM.Model[TestVertex](db)
+query := driver.Model[TestVertex](db)
 ```
 
 ### Where
@@ -813,34 +813,34 @@ func (q *Query[T]) Where(field string, operator comparator.Comparator, value any
 **Examples:**
 ```go
 // Equal comparison
-users := GSM.Model[TestVertex](db).Where("name", comparator.EQ, "John")
+users := driver.Model[TestVertex](db).Where("name", comparator.EQ, "John")
 
 // Not equal
-users := GSM.Model[TestVertex](db).Where("age", comparator.NEQ, 25)
+users := driver.Model[TestVertex](db).Where("age", comparator.NEQ, 25)
 
 // Greater than
-users := GSM.Model[TestVertex](db).Where("age", comparator.GT, 18)
+users := driver.Model[TestVertex](db).Where("age", comparator.GT, 18)
 
 // Greater than or equal
-users := GSM.Model[TestVertex](db).Where("age", comparator.GTE, 21)
+users := driver.Model[TestVertex](db).Where("age", comparator.GTE, 21)
 
 // Less than
-users := GSM.Model[TestVertex](db).Where("age", comparator.LT, 65)
+users := driver.Model[TestVertex](db).Where("age", comparator.LT, 65)
 
 // Less than or equal
-users := GSM.Model[TestVertex](db).Where("age", comparator.LTE, 30)
+users := driver.Model[TestVertex](db).Where("age", comparator.LTE, 30)
 
 // In array
-users := GSM.Model[TestVertex](db).Where("name", comparator.IN, []any{"John", "Jane", "Bob"})
+users := driver.Model[TestVertex](db).Where("name", comparator.IN, []any{"John", "Jane", "Bob"})
 
 // Contains (for string fields)
-users := GSM.Model[TestVertex](db).Where("email", comparator.CONTAINS, "@gmail.com")
+users := driver.Model[TestVertex](db).Where("email", comparator.CONTAINS, "@gmail.com")
 
 // Without (exclude values from array)
-users := GSM.Model[TestVertex](db).Where("status", comparator.WITHOUT, []any{"banned", "suspended"})
+users := driver.Model[TestVertex](db).Where("status", comparator.WITHOUT, []any{"banned", "suspended"})
 
 // Chain multiple conditions
-users := GSM.Model[TestVertex](db).
+users := driver.Model[TestVertex](db).
     Where("age", comparator.GT, 18).
     Where("email", comparator.CONTAINS, "@company.com")
 ```
@@ -857,15 +857,15 @@ func (q *Query[T]) WhereTraversal(traversal *gremlingo.GraphTraversal) *Query[T]
 **Examples:**
 ```go
 // Custom traversal with has step
-users := GSM.Model[TestVertex](db).
+users := driver.Model[TestVertex](db).
     WhereTraversal(gremlingo.T__.Has("name", "John"))
 
 // Complex traversal
-users := GSM.Model[TestVertex](db).
+users := driver.Model[TestVertex](db).
     WhereTraversal(gremlingo.T__.Has("age", gremlingo.P.Between(25, 35)))
 
 // Combine with regular Where conditions
-users := GSM.Model[TestVertex](db).
+users := driver.Model[TestVertex](db).
     Where("name", comparator.EQ, "John").
     WhereTraversal(gremlingo.T__.Has("email", gremlingo.P.StartingWith("j")))
 ```
@@ -889,7 +889,7 @@ func (q *Query[T]) AddSubTraversal(gremlinTag string, traversal *gremlingo.Graph
 ```go
 // Define a struct with a field that will be populated by a subtraversal
 type User struct {
-    types.Vertex
+    gsmtypes.Vertex
     Name        string   `gremlin:"name"`
     Email       string   `gremlin:"email"`
     FriendCount int      `gremlinSubTraversal:"friend_count"`  // Will be populated by subtraversal
@@ -897,19 +897,19 @@ type User struct {
 }
 
 // Get user with friend count using a subtraversal
-user, err := GSM.Model[User](db).
+user, err := driver.Model[User](db).
     Where("email", comparator.EQ, "john@example.com").
     AddSubTraversal("friend_count", gremlingo.T__.Out("friends").Count()).
     Take()
 
 // Get user with list of friend names
-user, err := GSM.Model[User](db).
+user, err := driver.Model[User](db).
     Where("email", comparator.EQ, "john@example.com").
     AddSubTraversal("friends", gremlingo.T__.Out("friends").Values("name").Fold()).
     Take()
 
 // Multiple subtraversals for different fields
-user, err := GSM.Model[User](db).
+user, err := driver.Model[User](db).
     Where("email", comparator.EQ, "john@example.com").
     AddSubTraversal("friend_count", gremlingo.T__.Out("friends").Count()).
     AddSubTraversal("friends", gremlingo.T__.Out("friends").Values("name").Fold()).
@@ -917,12 +917,12 @@ user, err := GSM.Model[User](db).
 
 // Complex subtraversal - get average age of friends
 type UserWithStats struct {
-    types.Vertex
+    gsmtypes.Vertex
     Name           string  `gremlin:"name"`
     AvgFriendAge   float64 `gremlinSubTraversal:"avg_friend_age"`  // Populated by subtraversal
 }
 
-user, err := GSM.Model[UserWithStats](db).
+user, err := driver.Model[UserWithStats](db).
     Where("name", comparator.EQ, "John").
     AddSubTraversal("avg_friend_age",
         gremlingo.T__.Out("friends").
@@ -978,7 +978,7 @@ type Person struct {
 }
 
 // Load people with their subscribed topics
-people, err := GSM.Model[Person](db).Preload("Topics").Find()
+people, err := driver.Model[Person](db).Preload("Topics").Find()
 for _, person := range people {
     for _, topic := range person.Topics {
         fmt.Println(person.Name, "is subscribed to", topic.Title)
@@ -986,14 +986,14 @@ for _, person := range people {
 }
 
 // Preload multiple relationships at once
-person, err := GSM.Model[Person](db).
+person, err := driver.Model[Person](db).
     Where("name", comparator.EQ, "alice").
     Preload("Topics", "BestFriend").
     Take()
 
 // Nested preloads with dot separated paths; intermediate levels
 // ("Topics" here) are preloaded implicitly
-person, err := GSM.Model[Person](db).
+person, err := driver.Model[Person](db).
     Where("name", comparator.EQ, "alice").
     Preload("Topics.Posts").
     Take()
@@ -1008,7 +1008,7 @@ type TopicWithSubscribers struct {
 
 func (t *TopicWithSubscribers) Label() string { return "topic" }
 
-topic, err := GSM.Model[TopicWithSubscribers](db).
+topic, err := driver.Model[TopicWithSubscribers](db).
     Where("title", comparator.EQ, "graphs").
     Preload("Subscribers").
     Take()
@@ -1016,11 +1016,11 @@ topic, err := GSM.Model[TopicWithSubscribers](db).
 // Deduplicate a loaded relationship slice (by vertex identity). Useful when
 // the same vertex is reachable through more than one edge, e.g. "both"
 // direction edges or multiple parallel edges.
-person, err := GSM.Model[Person](db).PreloadDedup("Friends").Find()
+person, err := driver.Model[Person](db).PreloadDedup("Friends").Find()
 
 // Dedup applies to the relationship at the end of the path, so this
 // deduplicates each topic's Posts slice
-person, err := GSM.Model[Person](db).PreloadDedup("Topics.Posts").Take()
+person, err := driver.Model[Person](db).PreloadDedup("Topics.Posts").Take()
 ```
 
 **How it works:**
@@ -1037,7 +1037,7 @@ person, err := GSM.Model[Person](db).PreloadDedup("Topics.Posts").Take()
 - Preloading an unknown field or a field without a `gremlinEdge` tag (at any level of a nested path) returns an error from the query execution method
 - Only relationships named in preload paths are loaded; relationships declared on related structs are not loaded implicitly
 - Each nested level fans out the traversal and duplicates shared vertices per parent, so keep paths reasonably shallow on dense graphs
-- Edges themselves must already exist; create them with [`CreateEdge`](#creating-edges), e.g. `GSM.CreateEdge(db, &Subscribed{}, &person, &topic)`
+- Edges themselves must already exist; create them with [`CreateEdge`](#creating-edges), e.g. `driver.CreateEdge(db, &Subscribed{}, &person, &topic)`
 
 ### Scopes
 
@@ -1104,13 +1104,13 @@ func (q *Query[T]) Labels(labels ...string) *Query[T]
 **Examples:**
 ```go
 // Query multiple labels
-results, err := GSM.Model[User](db).
+results, err := driver.Model[User](db).
     Labels("user", "legacy_user").
     Where("email", comparator.CONTAINS, "@example.com").
     Find()
 
 // Use a different label than the struct's default
-results, err := GSM.Model[UserProjection](db).
+results, err := driver.Model[UserProjection](db).
     Labels("user").
     Find()
 ```
@@ -1127,12 +1127,12 @@ func (q *Query[T]) Select(fields ...string) *Query[T]
 **Examples:**
 ```go
 // Load only specific fields
-results, err := GSM.Model[User](db).
+results, err := driver.Model[User](db).
     Select("name", "email").
     Find()
 
 // Single field selection
-results, err := GSM.Model[User](db).
+results, err := driver.Model[User](db).
     Select("name").
     Find()
 ```
@@ -1149,12 +1149,12 @@ func (q *Query[T]) Dedup() *Query[T]
 **Examples:**
 ```go
 // Remove duplicates
-uniqueUsers := GSM.Model[TestVertex](db).
+uniqueUsers := driver.Model[TestVertex](db).
     Where("tags", comparator.CONTAINS, "developer").
     Dedup()
 
 // Chain with other operations
-users := GSM.Model[TestVertex](db).
+users := driver.Model[TestVertex](db).
     Where("age", comparator.GT, 25).
     Dedup().
     OrderBy("name", driver.Asc)
@@ -1172,17 +1172,17 @@ func (q *Query[T]) Limit(limit int) *Query[T]
 **Examples:**
 ```go
 // Get first 10 users
-users := GSM.Model[TestVertex](db).
+users := driver.Model[TestVertex](db).
     OrderBy("name", driver.Asc).
     Limit(10)
 
 // Top 5 oldest users
-oldestUsers := GSM.Model[TestVertex](db).
+oldestUsers := driver.Model[TestVertex](db).
     OrderBy("age", driver.Desc).
     Limit(5)
 
 // Combine with where conditions
-activeUsers := GSM.Model[TestVertex](db).
+activeUsers := driver.Model[TestVertex](db).
     Where("status", comparator.EQ, "active").
     Limit(20)
 ```
@@ -1199,19 +1199,19 @@ func (q *Query[T]) Offset(offset int) *Query[T]
 **Examples:**
 ```go
 // Skip first 20 results (page 2 with 20 per page)
-users := GSM.Model[TestVertex](db).
+users := driver.Model[TestVertex](db).
     OrderBy("name", driver.Asc).
     Offset(20).
     Limit(20)
 
 // Get results 50-100
-users := GSM.Model[TestVertex](db).
+users := driver.Model[TestVertex](db).
     Offset(50).
     Limit(50)
 
 // Pagination helper function
-func getPage(db *GSM.GremlinDriver, page, pageSize int) ([]TestVertex, error) {
-    return GSM.Model[TestVertex](db).
+func getPage(db *driver.GremlinDriver, page, pageSize int) ([]TestVertex, error) {
+    return driver.Model[TestVertex](db).
         OrderBy("id", driver.Asc).
         Offset((page - 1) * pageSize).
         Limit(pageSize).
@@ -1236,31 +1236,31 @@ func (q *Query[T]) Range(lower int, upper int) *Query[T]
 **Examples:**
 ```go
 // Get results 0-9 (first 10 results)
-users := GSM.Model[TestVertex](db).
+users := driver.Model[TestVertex](db).
     OrderBy("name", driver.Asc).
     Range(0, 10)
 
 // Get results 10-19 (second page of 10)
-users := GSM.Model[TestVertex](db).
+users := driver.Model[TestVertex](db).
     OrderBy("name", driver.Asc).
     Range(10, 20)
 
 // Get results 50-99
-users := GSM.Model[TestVertex](db).
+users := driver.Model[TestVertex](db).
     Range(50, 100)
 
 // Pagination using Range
-func getPageWithRange(db *GSM.GremlinDriver, page, pageSize int) ([]TestVertex, error) {
+func getPageWithRange(db *driver.GremlinDriver, page, pageSize int) ([]TestVertex, error) {
     lower := (page - 1) * pageSize
     upper := lower + pageSize
-    return GSM.Model[TestVertex](db).
+    return driver.Model[TestVertex](db).
         OrderBy("id", driver.Asc).
         Range(lower, upper).
         Find()
 }
 
 // INCORRECT - Don't use Range with Offset (will be ignored)
-users := GSM.Model[TestVertex](db).
+users := driver.Model[TestVertex](db).
     Offset(10).    // This will cause Range to be ignored
     Range(0, 10).  // This will be ignored!
     Find()
@@ -1282,15 +1282,15 @@ func (q *Query[T]) OrderBy(field string, order GremlinOrder) *Query[T]
 **Examples:**
 ```go
 // Order by name (ascending)
-users := GSM.Model[TestVertex](db).
+users := driver.Model[TestVertex](db).
     OrderBy("name", driver.Asc)
 
 // Order by age (descending)
-users := GSM.Model[TestVertex](db).
+users := driver.Model[TestVertex](db).
     OrderBy("age", driver.Desc)
 
 // Combine with filtering
-youngUsers := GSM.Model[TestVertex](db).
+youngUsers := driver.Model[TestVertex](db).
     Where("age", comparator.LT, 30).
     OrderBy("age", driver.Asc)
 ```
@@ -1308,24 +1308,24 @@ func (q *Query[T]) Find() ([]T, error)
 **Examples:**
 ```go
 // Get all users
-allUsers, err := GSM.Model[TestVertex](db).Find()
+allUsers, err := driver.Model[TestVertex](db).Find()
 if err != nil {
     return err
 }
 
 // Get filtered results
-activeUsers, err := GSM.Model[TestVertex](db).
+activeUsers, err := driver.Model[TestVertex](db).
     Where("status", comparator.EQ, "active").
     Find()
 
 // Get paginated results
-users, err := GSM.Model[TestVertex](db).
+users, err := driver.Model[TestVertex](db).
     OrderBy("name", driver.Asc).
     Limit(50).
     Find()
 
 // Complex query
-developers, err := GSM.Model[TestVertex](db).
+developers, err := driver.Model[TestVertex](db).
     Where("department", comparator.EQ, "engineering").
     Where("experience", comparator.GTE, 2).
     OrderBy("salary", driver.Desc).
@@ -1344,7 +1344,7 @@ func (q *Query[T]) Take() (T, error)
 **Examples:**
 ```go
 // Get first user by name
-user, err := GSM.Model[TestVertex](db).
+user, err := driver.Model[TestVertex](db).
     Where("name", comparator.EQ, "John").
     Take()
 if err != nil {
@@ -1352,17 +1352,17 @@ if err != nil {
 }
 
 // Get oldest user
-oldestUser, err := GSM.Model[TestVertex](db).
+oldestUser, err := driver.Model[TestVertex](db).
     OrderBy("age", driver.Desc).
     Take()
 
 // Get user with specific email
-user, err := GSM.Model[TestVertex](db).
+user, err := driver.Model[TestVertex](db).
     Where("email", comparator.EQ, "john@example.com").
     Take()
 
 // Handle not found
-user, err := GSM.Model[TestVertex](db).
+user, err := driver.Model[TestVertex](db).
     Where("id", comparator.EQ, nonExistentId).
     Take()
 if err != nil {
@@ -1388,24 +1388,24 @@ func (q *Query[T]) Count() (int, error)
 **Examples:**
 ```go
 // Count all users
-totalUsers, err := GSM.Model[TestVertex](db).Count()
+totalUsers, err := driver.Model[TestVertex](db).Count()
 if err != nil {
     return err
 }
 
 // Count active users
-activeCount, err := GSM.Model[TestVertex](db).
+activeCount, err := driver.Model[TestVertex](db).
     Where("status", comparator.EQ, "active").
     Count()
 
 // Count users in age range
-adultsCount, err := GSM.Model[TestVertex](db).
+adultsCount, err := driver.Model[TestVertex](db).
     Where("age", comparator.GTE, 18).
     Where("age", comparator.LTE, 65).
     Count()
 
 // Check if any users exist with condition
-hasAdmins, err := GSM.Model[TestVertex](db).
+hasAdmins, err := driver.Model[TestVertex](db).
     Where("role", comparator.EQ, "admin").
     Count()
 if err != nil {
@@ -1416,25 +1416,25 @@ if hasAdmins > 0 {
 }
 ```
 
-### Id
+### ID
 
 Finds a vertex by its ID using direct graph index lookup for optimal performance.
 
 **Signature:**
 ```go
-func (q *Query[T]) Id(id any) (T, error)
+func (q *Query[T]) ID(id any) (T, error)
 ```
 
 **Examples:**
 ```go
 // Find user by ID (most efficient lookup)
-user, err := GSM.Model[TestVertex](db).Id("user-123")
+user, err := driver.Model[TestVertex](db).ID("user-123")
 if err != nil {
     return err
 }
 
 // Find vertex by numeric ID
-vertex, err := GSM.Model[TestVertex](db).Id(12345)
+vertex, err := driver.Model[TestVertex](db).ID(12345)
 if err != nil {
     if err.Error() == "no more results" {
         fmt.Println("Vertex not found")
@@ -1446,7 +1446,7 @@ if err != nil {
 // Using with UUID
 import "github.com/google/uuid"
 userID := uuid.New()
-user, err := GSM.Model[TestVertex](db).Id(userID)
+user, err := driver.Model[TestVertex](db).ID(userID)
 ```
 
 ### Delete
@@ -1461,28 +1461,28 @@ func (q *Query[T]) Delete() error
 **Examples:**
 ```go
 // Delete specific user
-err := GSM.Model[TestVertex](db).
+err := driver.Model[TestVertex](db).
     Where("email", comparator.EQ, "user@example.com").
     Delete()
 
 // Delete inactive users
-err := GSM.Model[TestVertex](db).
+err := driver.Model[TestVertex](db).
     Where("status", comparator.EQ, "inactive").
     Delete()
 
 // Delete users older than 100 (cleanup)
-err := GSM.Model[TestVertex](db).
+err := driver.Model[TestVertex](db).
     Where("age", comparator.GT, 100).
     Delete()
 
 // Delete with multiple conditions
-err := GSM.Model[TestVertex](db).
+err := driver.Model[TestVertex](db).
     Where("department", comparator.EQ, "temp").
     Where("lastLogin", comparator.LT, oneYearAgo).
     Delete()
 
 // Delete users excluding certain roles
-err := GSM.Model[TestVertex](db).
+err := driver.Model[TestVertex](db).
     Where("role", comparator.WITHOUT, []any{"admin", "super_admin"}).
     Where("lastLogin", comparator.LT, sixMonthsAgo).
     Delete()
@@ -1506,12 +1506,12 @@ func (q *Query[T]) Update(propertyName string, value any) error
 **Examples:**
 ```go
 // Update one property
-err := GSM.Model[TestVertex](db).
+err := driver.Model[TestVertex](db).
     Where("email", comparator.EQ, "user@example.com").
     Update("status", "active")
 
 // Slice properties are dropped and re-added so stale elements don't survive
-err := GSM.Model[TestVertex](db).
+err := driver.Model[TestVertex](db).
     Where("name", comparator.EQ, "second").
     Update("tags", []string{"go", "graph"})
 
@@ -1519,7 +1519,7 @@ err := GSM.Model[TestVertex](db).
 // written. A pointer to a slice is replaced per-element like a plain slice,
 // and a nil pointer to a slice drops the existing property
 tags := []string{"go", "graph"}
-err := GSM.Model[TestVertex](db).
+err := driver.Model[TestVertex](db).
     Where("name", comparator.EQ, "second").
     Update("tags", &tags)
 ```
@@ -1543,7 +1543,7 @@ func (q *Query[T]) Updates(properties map[string]any) error
 **Examples:**
 ```go
 // Update only two properties, leaving the rest of the vertex untouched
-err := GSM.Model[TestVertex](db).
+err := driver.Model[TestVertex](db).
     Where("email", comparator.EQ, "user@example.com").
     Updates(map[string]any{
         "status": "active",
@@ -1551,7 +1551,7 @@ err := GSM.Model[TestVertex](db).
     })
 
 // Targeted update by ID
-err := GSM.Model[TestVertex](db).
+err := driver.Model[TestVertex](db).
     IDs("user-123").
     Updates(map[string]any{
         "name": "New Name",
@@ -1573,12 +1573,12 @@ func (q *Query[T]) RemoveProperty(propertyName string) error
 **Examples:**
 ```go
 // Drop the "age" property from all matching users
-err := GSM.Model[TestVertex](db).
+err := driver.Model[TestVertex](db).
     Where("email", comparator.EQ, "user@example.com").
     RemoveProperty("age")
 
 // Drop a slice property entirely (all elements are removed)
-err := GSM.Model[TestVertex](db).
+err := driver.Model[TestVertex](db).
     Where("name", comparator.EQ, "second").
     RemoveProperty("tags")
 ```
@@ -1602,12 +1602,12 @@ func (q *Query[T]) RemoveProperties(propertyNames ...string) error
 **Examples:**
 ```go
 // Remove multiple properties, leaving the rest of the vertex untouched
-err := GSM.Model[TestVertex](db).
+err := driver.Model[TestVertex](db).
     Where("email", comparator.EQ, "user@example.com").
     RemoveProperties("age", "tags")
 
 // Targeted removal by ID
-err := GSM.Model[TestVertex](db).
+err := driver.Model[TestVertex](db).
     IDs("user-123").
     RemoveProperties("metadata")
 ```
@@ -1624,7 +1624,7 @@ err := GSM.Model[TestVertex](db).
 ```go
 func main() {
     // Setup
-    db, err := GSM.Open("ws://localhost:8182")
+    db, err := driver.Open("ws://localhost:8182")
     if err != nil {
         log.Fatal(err)
     }
@@ -1638,13 +1638,13 @@ func main() {
         Tags:  []string{"developer", "golang", "senior"},
     }
 
-    err = GSM.Create(db, &newUser)
+    err = driver.Create(db, &newUser)
     if err != nil {
         log.Fatal(err)
     }
 
     // Read - Find user by email
-    user, err := GSM.Model[TestVertex](db).
+    user, err := driver.Model[TestVertex](db).
         Where("email", comparator.EQ, "alice@example.com").
         Take()
     if err != nil {
@@ -1653,7 +1653,7 @@ func main() {
     fmt.Printf("Found user: %+v\n", user)
 
     // Read by ID (fastest lookup method)
-    userByID, err := GSM.Model[TestVertex](db).Id(newUser.Id)
+    userByID, err := driver.Model[TestVertex](db).ID(newUser.ID)
     if err != nil {
         log.Fatal(err)
     }
@@ -1661,13 +1661,13 @@ func main() {
 
     // Update - modify fields and Save
     newUser.Age = 29
-    err = GSM.Save(db, &newUser)
+    err = driver.Save(db, &newUser)
     if err != nil {
         log.Fatal(err)
     }
 
     // Delete - Remove user
-    err = GSM.Model[TestVertex](db).
+    err = driver.Model[TestVertex](db).
         Where("email", comparator.EQ, "alice@example.com").
         Delete()
     if err != nil {
@@ -1679,18 +1679,18 @@ func main() {
 ### Advanced Querying
 
 ```go
-func advancedQueries(db *GSM.GremlinDriver) {
+func advancedQueries(db *driver.GremlinDriver) {
     // Pagination
     page := 2
     pageSize := 10
-    users, err := GSM.Model[TestVertex](db).
+    users, err := driver.Model[TestVertex](db).
         OrderBy("name", driver.Asc).
         Offset((page-1) * pageSize).
         Limit(pageSize).
         Find()
 
     // Search with multiple filters
-    seniorDevelopers, err := GSM.Model[TestVertex](db).
+    seniorDevelopers, err := driver.Model[TestVertex](db).
         Where("age", comparator.GTE, 25).
         Where("experience", comparator.GT, 3).
         Where("tags", comparator.CONTAINS, "senior").
@@ -1698,36 +1698,36 @@ func advancedQueries(db *GSM.GremlinDriver) {
         Find()
 
     // Find active users excluding certain statuses
-    activeUsers, err := GSM.Model[TestVertex](db).
+    activeUsers, err := driver.Model[TestVertex](db).
         Where("status", comparator.WITHOUT, []any{"banned", "suspended", "deleted"}).
         Where("lastLogin", comparator.GTE, thirtyDaysAgo).
         Find()
 
     // Labels override the default struct label
-    legacyUsers, err := GSM.Model[TestVertex](db).
+    legacyUsers, err := driver.Model[TestVertex](db).
         Labels("user", "legacy_user").
         Where("status", comparator.EQ, "active").
         Find()
 
     // Select only a subset of fields
-    userNames, err := GSM.Model[TestVertex](db).
+    userNames, err := driver.Model[TestVertex](db).
         Select("name", "email").
         Where("status", comparator.EQ, "active").
         Find()
 
     // Count and statistics
-    totalDevelopers, err := GSM.Model[TestVertex](db).
+    totalDevelopers, err := driver.Model[TestVertex](db).
         Where("tags", comparator.CONTAINS, "developer").
         Count()
 
-    juniorCount, err := GSM.Model[TestVertex](db).
+    juniorCount, err := driver.Model[TestVertex](db).
         Where("tags", comparator.CONTAINS, "junior").
         Count()
 
     fmt.Printf("Total developers: %d, Junior: %d\n", totalDevelopers, juniorCount)
 
     // Complex query with custom traversal
-    complexResults, err := GSM.Model[TestVertex](db).
+    complexResults, err := driver.Model[TestVertex](db).
         Where("department", comparator.EQ, "engineering").
         WhereTraversal(gremlingo.T__.Has("salary", gremlingo.P.Between(50000, 100000))).
         OrderBy("lastModified", driver.Desc).
@@ -1739,9 +1739,9 @@ func advancedQueries(db *GSM.GremlinDriver) {
 ### Error Handling Patterns
 
 ```go
-func handleQueryErrors(db *GSM.GremlinDriver) {
+func handleQueryErrors(db *driver.GremlinDriver) {
     // Handle "not found" gracefully
-    user, err := GSM.Model[TestVertex](db).
+    user, err := driver.Model[TestVertex](db).
         Where("id", comparator.EQ, "non-existent-id").
         Take()
 
@@ -1757,7 +1757,7 @@ func handleQueryErrors(db *GSM.GremlinDriver) {
     }
 
     // Check if results exist before processing
-    count, err := GSM.Model[TestVertex](db).
+    count, err := driver.Model[TestVertex](db).
         Where("status", comparator.EQ, "pending").
         Count()
 
@@ -1772,7 +1772,7 @@ func handleQueryErrors(db *GSM.GremlinDriver) {
     }
 
     // Process pending users
-    pendingUsers, err := GSM.Model[TestVertex](db).
+    pendingUsers, err := driver.Model[TestVertex](db).
         Where("status", comparator.EQ, "pending").
         Find()
     // ... process users
