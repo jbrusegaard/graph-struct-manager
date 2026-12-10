@@ -1,6 +1,10 @@
-# GraphStructManager - Gremlin Query Builder [![Go Reference](https://pkg.go.dev/badge/github.com/jbrusegaard/graph-struct-manager.svg)](https://pkg.go.dev/github.com/jbrusegaard/graph-struct-manager)
+# GraphStructManager - Gremlin Query Builder [![Go Reference](https://pkg.go.dev/badge/github.com/jbrusegaard/graph-struct-manager.svg)](https://pkg.go.dev/github.com/jbrusegaard/graph-struct-manager) [![Documentation](https://img.shields.io/badge/docs-GSM--Documentation-blue)](https://jbrusegaard.github.io/GSM-Documentation/)
 
 A type-safe, chainable query builder for Gremlin graph databases in Go. This ORM provides an intuitive interface for building and executing Gremlin queries with full type safety.
+
+**Documentation:** <https://jbrusegaard.github.io/GSM-Documentation/> —
+getting started, concept walkthroughs, task guides, the API reference, and
+the Gremlin-to-GSM conversion guide.
 
 ## Table of Contents
 
