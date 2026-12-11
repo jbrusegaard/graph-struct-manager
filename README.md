@@ -849,6 +849,12 @@ users := driver.Model[TestVertex](db).
     Where("email", comparator.CONTAINS, "@company.com")
 ```
 
+`Where` rejects an operator that is not in the list above (the aliases `"eq"`, `"neq"`, `"gt"`,
+`"gte"`, `"lt"` and `"lte"` are also accepted). It also rejects `CONTAINS` with a value that is not
+a string after serialization. The terminal methods (`Find`, `Take`, `Count`, `Delete`, `Updates`,
+and so on) then return the error and send no traversal. `BuildQuery` returns a traversal that
+always fails with the error text.
+
 ### WhereTraversal
 
 Adds a custom Gremlin traversal condition for advanced queries.
