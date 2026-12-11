@@ -93,6 +93,32 @@ be collected into the map you set in `SetUnmappedProperties(map[string]any)`. Wh
 is implemented, GSM avoids auto-selecting fields so that all properties are returned, then calls
 `SetUnmappedProperties` during unpacking.
 
+### When stored data does not fit the struct
+
+The driver loads each stored property into its struct field. Sometimes a stored value cannot load into its field without a change of meaning. For example, the stored string `"abc"` cannot load into an `int` field. Then the driver does these steps:
+
+- It skips the value. The field keeps its zero value.
+- It loads the other fields of the struct. It does not return an error.
+- It logs a warning. The warning names the model, the field, the property, the stored type and the vertex or edge ID.
+
+The warning also shows the stored value, shortened to 64 characters. If stored values must not reach your logs, set the log level or the logger to agree with this.
+
+`Take` and `ID` log one warning for each skipped property:
+
+```
+gremlin property "count" stored as string does not fit field Item.Count of vertex 7 and was skipped: cannot convert string "abc" to int; the field keeps its zero value and a later Save writes it back; change the field type, or use a pointer or omitempty field
+```
+
+`Find` logs one warning for each property and reason. The warning gives the number of rows and the ID of the first affected vertex or edge.
+
+**A later `Save` writes the zero value back over the stored value.** To keep the stored value, do one of these:
+
+- Change the field type to agree with the stored data.
+- Use a pointer field. A skipped pointer field stays `nil`, and `Save` leaves it out.
+- Add `omitempty` to the tag. A skipped `omitempty` field stays zero, and `Save` leaves it out.
+
+The default logger writes these warnings when [`GSM_LOG_LEVEL`](#gsm_log_level) is `debug`, `info` (the default) or `warn`. The levels `error` and `fatal` hide them. A [custom logger](#custom-logger) receives them through `Warnf`.
+
 ### Using omitempty
 
 The `omitempty` option can be added to gremlin tags to skip fields with zero values when creating or updating vertices. This is similar to how JSON's `omitempty` works.
@@ -139,32 +165,6 @@ err := driver.Create(db, &newUser)
 // Only "name" and "email" properties will be created in the graph
 // (assuming other fields have omitempty)
 ```
-
-### When stored data does not fit the struct
-
-The driver loads each stored property into its struct field. Sometimes a stored value cannot load into its field without a change of meaning. For example, the stored string `"abc"` cannot load into an `int` field. Then the driver does these steps:
-
-- It skips the value. The field keeps its zero value.
-- It loads the other fields of the struct. It does not return an error.
-- It logs a warning. The warning names the model, the field, the property, the stored type and the vertex or edge ID.
-
-The warning also shows the stored value, shortened to 64 characters. If stored values must not reach your logs, set the log level or the logger to agree with this.
-
-`Take` and `ID` log one warning for each skipped property:
-
-```
-gremlin property "count" stored as string does not fit field Item.Count of vertex 7 and was skipped: cannot convert string "abc" to int; the field keeps its zero value and a later Save writes it back; change the field type, or use a pointer or omitempty field
-```
-
-`Find` logs one warning for each property and reason. The warning gives the number of rows and the ID of the first affected vertex or edge.
-
-**A later `Save` writes the zero value back over the stored value.** To keep the stored value, do one of these:
-
-- Change the field type to agree with the stored data.
-- Use a pointer field. A skipped pointer field stays `nil`, and `Save` leaves it out.
-- Add `omitempty` to the tag. A skipped `omitempty` field stays zero, and `Save` leaves it out.
-
-The default logger writes these warnings when [`GSM_LOG_LEVEL`](#gsm_log_level) is `debug`, `info` (the default) or `warn`. The levels `error` and `fatal` hide them. A [custom logger](#custom-logger) receives them through `Warnf`.
 
 ### Custom Property Serialization
 
