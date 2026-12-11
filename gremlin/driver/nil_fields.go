@@ -5,19 +5,38 @@ import (
 	"slices"
 )
 
-// propertiesToClear returns the sorted, unique names in nilFields that an
-// update can drop. The id and the tracked last-modified property are never
-// cleared. Two fields can share a tag (for example an embedded field and an
-// outer field), so a property that another field writes is not cleared.
+// propertiesToClear returns the sorted, unique property names that an
+// update drops. A name is dropped only when all of these are true:
+//   - A nil pointer field with the name has dropnil, or dropAllNil is true.
+//   - No field with the name wrote a value.
+//   - No field with the name was skipped by omitempty. Two fields can share a
+//     tag (an embedded field and an outer field), and omitempty keeps the
+//     stored value.
+//   - The name is not the tracked last-modified property.
+//
+// The id needs no check: an update with a nil id fails before it uses the names.
 func propertiesToClear(
-	schema *typeSchema, nilFields []string, mapValue map[string]any,
+	schema *typeSchema,
+	nilFields []*fieldSchema,
+	omittedFields []string,
+	mapValue map[string]any,
+	dropAllNil bool,
 ) []string {
-	nilFields = slices.DeleteFunc(nilFields, func(name string) bool {
-		_, written := mapValue[name]
-		return written || name == "id" || name == schema.lastModifiedProperty
-	})
-	slices.Sort(nilFields)
-	return slices.Compact(nilFields)
+	names := make([]string, 0, len(nilFields))
+	for _, field := range nilFields {
+		if !field.dropNil && !dropAllNil {
+			continue
+		}
+		_, written := mapValue[field.tagName]
+		if written || slices.Contains(omittedFields, field.tagName) ||
+			field.tagName == schema.lastModifiedProperty {
+			continue
+		}
+		names = append(names, field.tagName)
+	}
+	slices.Sort(names)
+	// Two nil fields with dropnil can share a tag.
+	return slices.Compact(names)
 }
 
 // propertyNamesToDrop returns the sorted names of the properties that a

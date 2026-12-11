@@ -7,17 +7,19 @@ import (
 	gremlingo "github.com/apache/tinkerpop/gremlin-go/v3/driver"
 )
 
-// SaveClearsNilCaptureTraversal runs save against an offline driver in the
-// given database mode and returns the translated traversal that the driver
-// logs before it runs it.
+// SaveClearsNilCaptureTraversal runs save against an offline driver and
+// returns the translated traversal that the driver logs before it runs it.
+// dbDriver sets the database mode. dropNil has the same effect as
+// Config.DropNilPointers.
 func SaveClearsNilCaptureTraversal(
-	dbDriver DatabaseDriver, save func(db *GremlinDriver) error,
+	dbDriver DatabaseDriver, dropNil bool, save func(db *GremlinDriver) error,
 ) (string, error) {
 	logger := &captureLogger{}
 	db := &GremlinDriver{
 		g:        gremlingo.NewDefaultGraphTraversalSource(),
 		logger:   logger,
 		dbDriver: dbDriver,
+		dropNil:  dropNil,
 		debug:    true,
 	}
 	func() {
@@ -32,4 +34,10 @@ func SaveClearsNilCaptureTraversal(
 			len(logger.infoLines), logger.infoLines)
 	}
 	return strings.TrimPrefix(logger.infoLines[0], "Running Query: "), nil
+}
+
+// SaveClearsNilParseDropNilForTest reports whether parseGremlinTag sets the
+// dropnil option for tag.
+func SaveClearsNilParseDropNilForTest(tag string) bool {
+	return parseGremlinTag(tag).dropNil
 }

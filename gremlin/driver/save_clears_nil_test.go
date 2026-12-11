@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jbrusegaard/graph-struct-manager/gremlin/driver"
+	"github.com/jbrusegaard/graph-struct-manager/gsmtypes"
 )
 
 // saveClearsNilVertexBase implements gsmtypes.VertexType without tagged
@@ -41,6 +42,13 @@ type saveClearsNilPlain struct {
 	Nick *string `gremlin:"nick"`
 }
 
+type saveClearsNilDropNil struct {
+	saveClearsNilVertexBase
+
+	Name string  `gremlin:"name"`
+	Nick *string `gremlin:"nick,dropnil"`
+}
+
 type saveClearsNilOmitEmpty struct {
 	saveClearsNilVertexBase
 
@@ -48,18 +56,27 @@ type saveClearsNilOmitEmpty struct {
 	Nick *string `gremlin:"nick,omitempty"`
 }
 
+type saveClearsNilOmitEmptyDropNil struct {
+	saveClearsNilVertexBase
+
+	Name string  `gremlin:"name"`
+	Nick *string `gremlin:"nick,omitempty,dropnil"`
+}
+
 type saveClearsNilPointerOnly struct {
 	saveClearsNilVertexBase
 
-	Nick *string `gremlin:"nick"`
+	Nick *string `gremlin:"nick,dropnil"`
 }
 
+// saveClearsNilWithSlice has a slice name ("tags") that sorts between the
+// nil names ("bio" and "zeta"). Only a sorted list gives the expected order.
 type saveClearsNilWithSlice struct {
 	saveClearsNilVertexBase
 
+	Zeta *string  `gremlin:"zeta,dropnil"`
 	Tags []string `gremlin:"tags"`
-	Nick *string  `gremlin:"nick"`
-	Bio  *string  `gremlin:"bio"`
+	Bio  *string  `gremlin:"bio,dropnil"`
 }
 
 type saveClearsNilNoPointers struct {
@@ -81,7 +98,7 @@ type saveClearsNilWithSerializer struct {
 	saveClearsNilVertexBase
 
 	Name  string                   `gremlin:"name"`
-	Attrs *saveClearsNilSerializer `gremlin:"attrs"`
+	Attrs *saveClearsNilSerializer `gremlin:"attrs,dropnil"`
 }
 
 // saveClearsNilTracked renames the tracked last-modified property to a
@@ -90,7 +107,7 @@ type saveClearsNilTracked struct {
 	saveClearsNilVertexBase
 
 	Name    string     `gremlin:"name"`
-	Updated *time.Time `gremlin:"updated"`
+	Updated *time.Time `gremlin:"updated,dropnil"`
 }
 
 func (*saveClearsNilTracked) LastModifiedProperty() string { return "updated" }
@@ -105,17 +122,58 @@ type saveClearsNilWithRelations struct {
 	Empty  *saveClearsNilOmitEmpty `gremlin:"-"`
 }
 
-type saveClearsNilShadowed struct {
-	Nick *string `gremlin:"nick"`
+type saveClearsNilEmbeddedNick struct {
+	Nick *string `gremlin:"nick,dropnil"`
 }
 
-// saveClearsNilSharedTag has two fields with the tag "nick". The outer field
-// writes the property, so the nil embedded field must not drop it.
-type saveClearsNilSharedTag struct {
+// saveClearsNilSharedWritten: the outer field writes "nick", so the nil
+// embedded dropnil field must not drop it.
+type saveClearsNilSharedWritten struct {
 	saveClearsNilVertexBase
-	saveClearsNilShadowed
+	saveClearsNilEmbeddedNick
 
 	Nick string `gremlin:"nick"`
+}
+
+// saveClearsNilSharedOmitted: the outer field has omitempty and is nil, so
+// the stored "nick" stays, even though the embedded field has dropnil.
+type saveClearsNilSharedOmitted struct {
+	saveClearsNilVertexBase
+	saveClearsNilEmbeddedNick
+
+	Name string  `gremlin:"name"`
+	Nick *string `gremlin:"nick,omitempty"`
+}
+
+// saveClearsNilSharedBothNil: two nil dropnil fields share "nick". The
+// drop step must name "nick" one time.
+type saveClearsNilSharedBothNil struct {
+	saveClearsNilVertexBase
+	saveClearsNilEmbeddedNick
+
+	Name string  `gremlin:"name"`
+	Nick *string `gremlin:"nick,dropnil"`
+}
+
+type saveClearsNilSlicePointer struct {
+	saveClearsNilVertexBase
+
+	Name string    `gremlin:"name"`
+	Tags *[]string `gremlin:"tags,dropnil"`
+}
+
+type saveClearsNilSlicePointerDefault struct {
+	saveClearsNilVertexBase
+
+	Name string    `gremlin:"name"`
+	Tags *[]string `gremlin:"tags"`
+}
+
+type saveClearsNilDoublePointer struct {
+	saveClearsNilVertexBase
+
+	Name  string   `gremlin:"name"`
+	Alias **string `gremlin:"alias,dropnil"`
 }
 
 type saveClearsNilEdge struct {
@@ -125,17 +183,34 @@ type saveClearsNilEdge struct {
 	Weight *float64 `gremlin:"weight"`
 }
 
-type saveClearsNilEdgePointerOnly struct {
-	saveClearsNilEdgeBase
-
-	Weight *float64 `gremlin:"weight"`
-}
-
-type saveClearsNilEdgeOmitEmpty struct {
+type saveClearsNilEdgeDropNil struct {
 	saveClearsNilEdgeBase
 
 	Name   string   `gremlin:"name"`
-	Weight *float64 `gremlin:"weight,omitempty"`
+	Weight *float64 `gremlin:"weight,dropnil"`
+}
+
+type saveClearsNilEdgeOmitEmptyDropNil struct {
+	saveClearsNilEdgeBase
+
+	Name   string   `gremlin:"name"`
+	Weight *float64 `gremlin:"weight,omitempty,dropnil"`
+}
+
+// saveClearsNilEdgeTwoNil declares "zeta" before "alpha", so only a sorted
+// list gives the expected order.
+type saveClearsNilEdgeTwoNil struct {
+	saveClearsNilEdgeBase
+
+	Name  string   `gremlin:"name"`
+	Zeta  *float64 `gremlin:"zeta,dropnil"`
+	Alpha *float64 `gremlin:"alpha,dropnil"`
+}
+
+type saveClearsNilEdgePointerOnly struct {
+	saveClearsNilEdgeBase
+
+	Weight *float64 `gremlin:"weight,dropnil"`
 }
 
 func saveClearsNilSaveVertex[T any](v *T) func(db *driver.GremlinDriver) error {
@@ -146,128 +221,232 @@ func saveClearsNilSaveEdge[E any](e *E) func(db *driver.GremlinDriver) error {
 	return func(db *driver.GremlinDriver) error { return driver.SaveEdge(db, e, "a", "b") }
 }
 
-func TestSaveClearsNilUpdateTraversal(t *testing.T) {
-	empty := ""
-	zeroWeight := 0.0
-	vertexBase := saveClearsNilVertexBase{ID: "v1"}
-	edgeBase := saveClearsNilEdgeBase{ID: "e1"}
-
+type saveClearsNilRow struct {
+	name string
 	// dbDriver is empty for most rows. The slice row uses Neptune mode,
 	// because Neptune writes one set-cardinality step per element. Other
 	// branches change the default-mode slice write, and the Neptune write
 	// does not depend on that change.
-	tests := []struct {
-		name     string
-		dbDriver driver.DatabaseDriver
-		save     func(db *driver.GremlinDriver) error
-		want     string
-	}{
+	dbDriver driver.DatabaseDriver
+	// dropNil has the same effect as Config.DropNilPointers.
+	dropNil bool
+	save    func(db *driver.GremlinDriver) error
+	want    string
+}
+
+func saveClearsNilVertexRows() []saveClearsNilRow {
+	empty := ""
+	var nilString *string
+	base := saveClearsNilVertexBase{ID: "v1"}
+	const nameBob = ".property(single,'name','bob')"
+
+	return []saveClearsNilRow{
 		{
-			name: "vertex nil pointer without omitempty is dropped",
+			name: "nil pointer without dropnil keeps the stored value",
 			save: saveClearsNilSaveVertex(&saveClearsNilPlain{
-				saveClearsNilVertexBase: vertexBase, Name: "bob",
+				saveClearsNilVertexBase: base, Name: "bob",
 			}),
-			want: "g.V('v1').hasLabel('save_clears_nil_plain')" +
-				".sideEffect(properties('nick').drop())" +
-				".property(single,'name','bob')",
+			want: "g.V('v1').hasLabel('save_clears_nil_plain')" + nameBob,
 		},
 		{
-			name: "vertex nil pointer with omitempty is not dropped",
-			save: saveClearsNilSaveVertex(&saveClearsNilOmitEmpty{
-				saveClearsNilVertexBase: vertexBase, Name: "bob",
+			name: "nil pointer with dropnil is dropped",
+			save: saveClearsNilSaveVertex(&saveClearsNilDropNil{
+				saveClearsNilVertexBase: base, Name: "bob",
 			}),
-			want: "g.V('v1').hasLabel('save_clears_nil_omit_empty')" +
-				".property(single,'name','bob')",
+			want: "g.V('v1').hasLabel('save_clears_nil_drop_nil')" +
+				".sideEffect(properties('nick').drop())" + nameBob,
 		},
 		{
-			name: "vertex pointer to zero value is written",
+			name: "nil pointer with omitempty and dropnil keeps the stored value",
+			save: saveClearsNilSaveVertex(&saveClearsNilOmitEmptyDropNil{
+				saveClearsNilVertexBase: base, Name: "bob",
+			}),
+			want: "g.V('v1').hasLabel('save_clears_nil_omit_empty_drop_nil')" + nameBob,
+		},
+		{
+			name: "pointer to zero value with dropnil is written",
 			save: saveClearsNilSaveVertex(&saveClearsNilPointerOnly{
-				saveClearsNilVertexBase: vertexBase, Nick: &empty,
+				saveClearsNilVertexBase: base, Nick: &empty,
 			}),
 			want: "g.V('v1').hasLabel('save_clears_nil_pointer_only')" +
 				".property(single,'nick','')",
 		},
 		{
-			name:     "vertex slice and nil pointers share one sorted drop",
+			name:     "slice and dropnil names share one sorted drop",
 			dbDriver: driver.Neptune,
 			save: saveClearsNilSaveVertex(&saveClearsNilWithSlice{
-				saveClearsNilVertexBase: vertexBase, Tags: []string{"go"},
+				saveClearsNilVertexBase: base, Tags: []string{"go"},
 			}),
 			want: "g.V('v1').hasLabel('save_clears_nil_with_slice')" +
-				".sideEffect(properties('bio','nick','tags').drop())" +
+				".sideEffect(properties('bio','tags','zeta').drop())" +
 				".property(set,'tags','go')",
 		},
 		{
-			name: "vertex without nil pointers is unchanged",
+			name: "model without nil pointers is unchanged",
 			save: saveClearsNilSaveVertex(&saveClearsNilNoPointers{
-				saveClearsNilVertexBase: vertexBase, Name: "bob",
+				saveClearsNilVertexBase: base, Name: "bob",
 			}),
-			want: "g.V('v1').hasLabel('save_clears_nil_no_pointers')" +
-				".property(single,'name','bob')",
+			want: "g.V('v1').hasLabel('save_clears_nil_no_pointers')" + nameBob,
 		},
 		{
-			name: "vertex nil serializer pointer is dropped and not serialized",
+			name: "nil serializer pointer with dropnil is dropped and not serialized",
 			save: saveClearsNilSaveVertex(&saveClearsNilWithSerializer{
-				saveClearsNilVertexBase: vertexBase, Name: "bob",
+				saveClearsNilVertexBase: base, Name: "bob",
 			}),
 			want: "g.V('v1').hasLabel('save_clears_nil_with_serializer')" +
-				".sideEffect(properties('attrs').drop())" +
-				".property(single,'name','bob')",
+				".sideEffect(properties('attrs').drop())" + nameBob,
 		},
 		{
-			name: "vertex nil tracked last-modified pointer is not dropped",
+			name: "nil tracked last-modified pointer with dropnil is not dropped",
 			save: saveClearsNilSaveVertex(&saveClearsNilTracked{
-				saveClearsNilVertexBase: vertexBase, Name: "bob",
+				saveClearsNilVertexBase: base, Name: "bob",
 			}),
-			want: "g.V('v1').hasLabel('save_clears_nil_tracked')" +
-				".property(single,'name','bob')",
+			want: "g.V('v1').hasLabel('save_clears_nil_tracked')" + nameBob,
 		},
 		{
-			name: "vertex nil edge, sub-traversal and ignored fields are not dropped",
+			name: "nil edge, sub-traversal and ignored fields are not dropped",
 			save: saveClearsNilSaveVertex(&saveClearsNilWithRelations{
-				saveClearsNilVertexBase: vertexBase, Name: "bob",
+				saveClearsNilVertexBase: base, Name: "bob",
 			}),
-			want: "g.V('v1').hasLabel('save_clears_nil_with_relations')" +
-				".property(single,'name','bob')",
+			want: "g.V('v1').hasLabel('save_clears_nil_with_relations')" + nameBob,
 		},
 		{
-			name: "vertex nil field is not dropped when another field writes its tag",
-			save: saveClearsNilSaveVertex(&saveClearsNilSharedTag{
-				saveClearsNilVertexBase: vertexBase, Nick: "bob",
+			name: "shared tag: a written field keeps the property",
+			save: saveClearsNilSaveVertex(&saveClearsNilSharedWritten{
+				saveClearsNilVertexBase: base, Nick: "bob",
 			}),
-			want: "g.V('v1').hasLabel('save_clears_nil_shared_tag')" +
+			want: "g.V('v1').hasLabel('save_clears_nil_shared_written')" +
 				".property(single,'nick','bob')",
 		},
 		{
-			name: "edge nil pointer without omitempty is dropped",
+			name: "shared tag: an omitempty field keeps the property",
+			save: saveClearsNilSaveVertex(&saveClearsNilSharedOmitted{
+				saveClearsNilVertexBase: base, Name: "bob",
+			}),
+			want: "g.V('v1').hasLabel('save_clears_nil_shared_omitted')" + nameBob,
+		},
+		{
+			name: "shared tag: two nil dropnil fields drop the property one time",
+			save: saveClearsNilSaveVertex(&saveClearsNilSharedBothNil{
+				saveClearsNilVertexBase: base, Name: "bob",
+			}),
+			want: "g.V('v1').hasLabel('save_clears_nil_shared_both_nil')" +
+				".sideEffect(properties('nick').drop())" + nameBob,
+		},
+		{
+			name: "nil slice pointer with dropnil is dropped",
+			save: saveClearsNilSaveVertex(&saveClearsNilSlicePointer{
+				saveClearsNilVertexBase: base, Name: "bob",
+			}),
+			want: "g.V('v1').hasLabel('save_clears_nil_slice_pointer')" +
+				".sideEffect(properties('tags').drop())" + nameBob,
+		},
+		{
+			name: "nil slice pointer without dropnil keeps the stored value",
+			save: saveClearsNilSaveVertex(&saveClearsNilSlicePointerDefault{
+				saveClearsNilVertexBase: base, Name: "bob",
+			}),
+			want: "g.V('v1').hasLabel('save_clears_nil_slice_pointer_default')" + nameBob,
+		},
+		{
+			name: "nil double pointer with dropnil is dropped",
+			save: saveClearsNilSaveVertex(&saveClearsNilDoublePointer{
+				saveClearsNilVertexBase: base, Name: "bob",
+			}),
+			want: "g.V('v1').hasLabel('save_clears_nil_double_pointer')" +
+				".sideEffect(properties('alias').drop())" + nameBob,
+		},
+		{
+			name: "double pointer to a nil pointer with dropnil is dropped",
+			save: saveClearsNilSaveVertex(&saveClearsNilDoublePointer{
+				saveClearsNilVertexBase: base, Name: "bob", Alias: &nilString,
+			}),
+			want: "g.V('v1').hasLabel('save_clears_nil_double_pointer')" +
+				".sideEffect(properties('alias').drop())" + nameBob,
+		},
+		{
+			name:    "driver setting drops a nil pointer without dropnil",
+			dropNil: true,
+			save: saveClearsNilSaveVertex(&saveClearsNilPlain{
+				saveClearsNilVertexBase: base, Name: "bob",
+			}),
+			want: "g.V('v1').hasLabel('save_clears_nil_plain')" +
+				".sideEffect(properties('nick').drop())" + nameBob,
+		},
+		{
+			name:    "driver setting keeps a nil pointer with omitempty",
+			dropNil: true,
+			save: saveClearsNilSaveVertex(&saveClearsNilOmitEmpty{
+				saveClearsNilVertexBase: base, Name: "bob",
+			}),
+			want: "g.V('v1').hasLabel('save_clears_nil_omit_empty')" + nameBob,
+		},
+	}
+}
+
+func saveClearsNilEdgeRows() []saveClearsNilRow {
+	zeroWeight := 0.0
+	base := saveClearsNilEdgeBase{ID: "e1"}
+	const nameKnows = ".property('name','knows')"
+
+	return []saveClearsNilRow{
+		{
+			name: "edge nil pointer without dropnil keeps the stored value",
 			save: saveClearsNilSaveEdge(&saveClearsNilEdge{
-				saveClearsNilEdgeBase: edgeBase, Name: "knows",
+				saveClearsNilEdgeBase: base, Name: "knows",
 			}),
-			want: "g.E('e1').hasLabel('save_clears_nil_edge')" +
-				".sideEffect(properties('weight').drop())" +
-				".property('name','knows')",
+			want: "g.E('e1').hasLabel('save_clears_nil_edge')" + nameKnows,
 		},
 		{
-			name: "edge nil pointer with omitempty is not dropped",
-			save: saveClearsNilSaveEdge(&saveClearsNilEdgeOmitEmpty{
-				saveClearsNilEdgeBase: edgeBase, Name: "knows",
+			name: "edge nil pointer with dropnil is dropped",
+			save: saveClearsNilSaveEdge(&saveClearsNilEdgeDropNil{
+				saveClearsNilEdgeBase: base, Name: "knows",
 			}),
-			want: "g.E('e1').hasLabel('save_clears_nil_edge_omit_empty')" +
-				".property('name','knows')",
+			want: "g.E('e1').hasLabel('save_clears_nil_edge_drop_nil')" +
+				".sideEffect(properties('weight').drop())" + nameKnows,
 		},
 		{
-			name: "edge pointer to zero value is written",
+			name: "edge nil pointer with omitempty and dropnil keeps the stored value",
+			save: saveClearsNilSaveEdge(&saveClearsNilEdgeOmitEmptyDropNil{
+				saveClearsNilEdgeBase: base, Name: "knows",
+			}),
+			want: "g.E('e1').hasLabel('save_clears_nil_edge_omit_empty_drop_nil')" + nameKnows,
+		},
+		{
+			name: "edge dropnil names are sorted",
+			save: saveClearsNilSaveEdge(&saveClearsNilEdgeTwoNil{
+				saveClearsNilEdgeBase: base, Name: "knows",
+			}),
+			want: "g.E('e1').hasLabel('save_clears_nil_edge_two_nil')" +
+				".sideEffect(properties('alpha','zeta').drop())" + nameKnows,
+		},
+		{
+			name: "edge pointer to zero value with dropnil is written",
 			save: saveClearsNilSaveEdge(&saveClearsNilEdgePointerOnly{
-				saveClearsNilEdgeBase: edgeBase, Weight: &zeroWeight,
+				saveClearsNilEdgeBase: base, Weight: &zeroWeight,
 			}),
 			want: "g.E('e1').hasLabel('save_clears_nil_edge_pointer_only')" +
 				".property('weight',0)",
 		},
+		{
+			name:    "edge driver setting drops a nil pointer without dropnil",
+			dropNil: true,
+			save: saveClearsNilSaveEdge(&saveClearsNilEdge{
+				saveClearsNilEdgeBase: base, Name: "knows",
+			}),
+			want: "g.E('e1').hasLabel('save_clears_nil_edge')" +
+				".sideEffect(properties('weight').drop())" + nameKnows,
+		},
 	}
+}
 
-	for _, tt := range tests {
+func TestSaveClearsNilUpdateTraversal(t *testing.T) {
+	t.Parallel()
+	rows := append(saveClearsNilVertexRows(), saveClearsNilEdgeRows()...)
+	for _, tt := range rows {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := driver.SaveClearsNilCaptureTraversal(tt.dbDriver, tt.save)
+			t.Parallel()
+			got, err := driver.SaveClearsNilCaptureTraversal(tt.dbDriver, tt.dropNil, tt.save)
 			if err != nil {
 				t.Fatalf("capture traversal: %v", err)
 			}
@@ -278,10 +457,31 @@ func TestSaveClearsNilUpdateTraversal(t *testing.T) {
 	}
 }
 
+func TestSaveClearsNilParseTag(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		tag  string
+		want bool
+	}{
+		{tag: "nick", want: false},
+		{tag: "nick,dropnil", want: true},
+		{tag: "nick,omitempty,dropnil", want: true},
+		{tag: "nick,dropnil,omitempty", want: true},
+		{tag: "nick,omitempty", want: false},
+		{tag: "nick,dropnils", want: false},
+	}
+	for _, tt := range tests {
+		if got := driver.SaveClearsNilParseDropNilForTest(tt.tag); got != tt.want {
+			t.Errorf("dropnil for tag %q = %v, want %v", tt.tag, got, tt.want)
+		}
+	}
+}
+
 // TestSaveClearsNilStructToMapUnchanged checks that structToMap still skips
 // nil pointer fields: the nil fields are reported only to the update path.
 func TestSaveClearsNilStructToMapUnchanged(t *testing.T) {
-	got, err := driver.StructToMapForTest(&saveClearsNilPlain{
+	t.Parallel()
+	got, err := driver.StructToMapForTest(&saveClearsNilDropNil{
 		ID: "v1", Name: "bob",
 	})
 	if err != nil {
@@ -292,5 +492,97 @@ func TestSaveClearsNilStructToMapUnchanged(t *testing.T) {
 	}
 	if _, ok := got["nick"]; ok {
 		t.Errorf("nil pointer field must not be in the map: %v", got)
+	}
+}
+
+// The tests below need a Gremlin server, like the other integration tests.
+
+type saveClearsNilUser struct {
+	gsmtypes.Vertex
+
+	Name     string  `gremlin:"name"`
+	Nickname *string `gremlin:"nickname,dropnil"`
+	Bio      *string `gremlin:"bio"`
+	Motto    *string `gremlin:"motto,omitempty"`
+}
+
+func TestSaveClearsNilVertexIntegration(t *testing.T) {
+	db := openEdgeTestDB(t)
+	t.Cleanup(func() { cleanDB(t) })
+
+	user := saveClearsNilUser{
+		Name:     "bob",
+		Nickname: new("bobby"),
+		Bio:      new("likes graphs"),
+		Motto:    new("ship it"),
+	}
+	if err := driver.Create(db, &user); err != nil {
+		t.Fatal(err)
+	}
+	user.Nickname = nil
+	user.Bio = nil
+	user.Motto = nil
+	if err := driver.Save(db, &user); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := driver.Model[saveClearsNilUser](db).ID(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Nickname != nil {
+		t.Errorf("dropnil field nickname should be cleared, got %q", *loaded.Nickname)
+	}
+	if loaded.Bio == nil || *loaded.Bio != "likes graphs" {
+		t.Errorf("field bio without dropnil should keep its value, got %v", loaded.Bio)
+	}
+	if loaded.Motto == nil || *loaded.Motto != "ship it" {
+		t.Errorf("omitempty field motto should keep its value, got %v", loaded.Motto)
+	}
+	if loaded.Name != "bob" {
+		t.Errorf("name should be bob, got %q", loaded.Name)
+	}
+}
+
+type saveClearsNilRates struct {
+	gsmtypes.Edge
+
+	Weight *float64 `gremlin:"weight,dropnil"`
+	Note   *string  `gremlin:"note"`
+	Tag    *string  `gremlin:"tag,omitempty"`
+}
+
+func TestSaveClearsNilEdgeIntegration(t *testing.T) {
+	db := openEdgeTestDB(t)
+	t.Cleanup(func() { cleanDB(t) })
+	person, topic := seedEdgeEndpoints(t, db)
+
+	rates := saveClearsNilRates{
+		Weight: new(2.5),
+		Note:   new("good"),
+		Tag:    new("weekly"),
+	}
+	if err := driver.CreateEdge(db, &rates, &person, &topic); err != nil {
+		t.Fatal(err)
+	}
+	rates.Weight = nil
+	rates.Note = nil
+	rates.Tag = nil
+	if err := driver.SaveEdge(db, &rates, &person, &topic); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := driver.Edge[saveClearsNilRates](db).ID(rates.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Weight != nil {
+		t.Errorf("dropnil field weight should be cleared, got %v", *loaded.Weight)
+	}
+	if loaded.Note == nil || *loaded.Note != "good" {
+		t.Errorf("field note without dropnil should keep its value, got %v", loaded.Note)
+	}
+	if loaded.Tag == nil || *loaded.Tag != "weekly" {
+		t.Errorf("omitempty field tag should keep its value, got %v", loaded.Tag)
 	}
 }

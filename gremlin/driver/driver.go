@@ -26,6 +26,9 @@ type GremlinDriver struct {
 	// the Gremlin driver tracks. Set from GSM_DEBUG when the driver opens.
 	debug       bool
 	idGenerator func() any
+	// dropNil makes Save and SaveEdge act as if every nil pointer field
+	// without omitempty had the dropnil tag option. Set from Config.
+	dropNil bool
 	// tx is non-nil when this driver is bound to an open transaction
 	tx *gremlingo.Transaction
 }
@@ -42,6 +45,11 @@ type Config struct {
 	// Logger overrides the default logger. When nil, the default logger
 	// (configured via GSM_LOG_LEVEL) is used.
 	Logger appLogger.Logger
+	// DropNilPointers makes Save and SaveEdge drop the stored property of
+	// every nil pointer field without omitempty, as if the field had the
+	// dropnil tag option. The default is false: a nil pointer field keeps
+	// the stored value.
+	DropNilPointers bool
 }
 
 var defaultDriverConfig = Config{
@@ -96,6 +104,7 @@ func Open(url string, config ...Config) (*GremlinDriver, error) {
 		dbDriver:    configStruct.Driver,
 		idGenerator: configStruct.IDGenerator,
 		debug:       debugEnabledFromEnv(),
+		dropNil:     configStruct.DropNilPointers,
 	}
 	return driver, nil
 }

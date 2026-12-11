@@ -111,7 +111,7 @@ func updateEdge[E any](db *GremlinDriver, value *E) error {
 	if err := runBeforeUpdateHook(db, value); err != nil {
 		return err
 	}
-	mapValue, nilFields, err := structToMapWithNilFields(value)
+	mapValue, nilFields, err := structToMapWithNilFields(value, db.dropNil)
 	if err != nil {
 		return err
 	}
@@ -125,7 +125,7 @@ func updateEdge[E any](db *GremlinDriver, value *E) error {
 	label := getLabelFromValue(value)
 	query := db.g.E(id).HasLabel(label)
 	if len(nilFields) > 0 {
-		// Clear the properties of nil pointer fields in the same traversal.
+		// Clear the properties of nil dropnil fields in the same traversal.
 		// Edge slices are one list-valued property, so they need no drop.
 		query = query.SideEffect(anonymousTraversal.Properties(anyNames(nilFields)...).Drop())
 	}

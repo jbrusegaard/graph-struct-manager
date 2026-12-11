@@ -33,7 +33,7 @@ func updateVertex[T any](db *GremlinDriver, value *T) error {
 	if err != nil {
 		return err
 	}
-	mapValue, nilFields, err := structToMapWithNilFields(value)
+	mapValue, nilFields, err := structToMapWithNilFields(value, db.dropNil)
 	if err != nil {
 		return err
 	}
@@ -49,7 +49,7 @@ func updateVertex[T any](db *GremlinDriver, value *T) error {
 	if dropNames := propertyNamesToDrop(mapValue, nilFields); len(dropNames) > 0 {
 		// Drop existing multi-valued properties in the same traversal so
 		// stale elements don't survive the update, and clear the properties
-		// of nil pointer fields. Properties() with no arguments would match
+		// of nil dropnil fields. Properties() with no arguments would match
 		// (and drop) every property on the vertex.
 		query = query.SideEffect(anonymousTraversal.Properties(dropNames...).Drop())
 	}

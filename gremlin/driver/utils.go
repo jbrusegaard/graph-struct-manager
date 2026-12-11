@@ -607,16 +607,16 @@ func getLabelFromValue(value any) string {
 func structToMap(
 	value any,
 ) (map[string]any, error) {
-	mapValue, _, err := structToMapWithNilFields(value)
+	mapValue, _, err := structToMapWithNilFields(value, false)
 	return mapValue, err
 }
 
 // structToMapWithNilFields is structToMap that also returns the sorted
-// property names of the nil pointer fields that do not have omitempty.
-// Updates drop these properties, because a nil pointer means "no value".
+// property names that an update must clear: see propertiesToClear. When
+// dropAllNil is true, every nil pointer field acts as if it had dropnil.
 // The names come from the same field walk, so both results use the same rules.
 func structToMapWithNilFields(
-	value any,
+	value any, dropAllNil bool,
 ) (map[string]any, []string, error) {
 	// Get the reflection value
 	rv := reflect.ValueOf(value)
@@ -632,7 +632,8 @@ func structToMapWithNilFields(
 
 	schema := schemaFor(rv.Type())
 	mapValue := make(map[string]any, len(schema.mapFields))
-	var nilFields []string
+	var nilFields []*fieldSchema
+	var omittedFields []string
 
 	for i := range schema.mapFields {
 		fieldSchema := &schema.mapFields[i]
@@ -643,6 +644,7 @@ func structToMapWithNilFields(
 		// other zero values are skipped. Unlike encoding/json, struct fields
 		// (e.g. a zero time.Time) are also omitted.
 		if fieldSchema.omitEmpty && fieldValue.IsZero() {
+			omittedFields = append(omittedFields, fieldSchema.tagName)
 			continue
 		}
 
@@ -651,8 +653,7 @@ func structToMapWithNilFields(
 		if fieldValue.Kind() == reflect.Pointer {
 			dereferenced := concreteValue(fieldValue)
 			if !dereferenced.IsValid() {
-				// omitempty fields did not get here: they keep the stored value.
-				nilFields = append(nilFields, fieldSchema.tagName)
+				nilFields = append(nilFields, fieldSchema)
 				continue
 			}
 			fieldValue = dereferenced
@@ -689,7 +690,8 @@ func structToMapWithNilFields(
 		mapValue[fieldSchema.tagName] = fieldValue.Interface()
 	}
 
-	return mapValue, propertiesToClear(schema, nilFields, mapValue), nil
+	toClear := propertiesToClear(schema, nilFields, omittedFields, mapValue, dropAllNil)
+	return mapValue, toClear, nil
 }
 
 func validateStructPointerWithAnonymousVertex(value any) error {
