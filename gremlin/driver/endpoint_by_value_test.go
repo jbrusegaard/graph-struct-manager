@@ -39,6 +39,19 @@ type endpointByValueEmbeddedPointer struct {
 	Name string
 }
 
+// The error texts end with a hint that tells the user what to do.
+const (
+	endpointByValueNotVertexHint   = "; pass a struct that embeds gsmtypes.Vertex, or its ID"
+	endpointByValueNilEmbeddedHint = "; set it, or embed gsmtypes.Vertex by value"
+)
+
+// Named raw ID types. gremlin-go cannot send named types, so the resolver
+// converts them to the base type.
+type (
+	endpointByValueStringID string
+	endpointByValueIntID    int
+)
+
 // These raw IDs are structs that gremlin-go can send, so they must pass
 // through unchanged. Package variables keep the pointer identity for the
 // comparison.
@@ -67,6 +80,9 @@ func resolveEndpointByValue(t *testing.T, endpoint any) (any, error) {
 func TestResolveEndpointIDEndpointByValue(t *testing.T) {
 	t.Parallel()
 	knownUUID := uuid.MustParse("6f1c2a3b-4d5e-4f60-8a71-92b3c4d5e6f7")
+	stringID := "p-1"
+	int64ID := int64(42)
+	namedStringID := endpointByValueStringID("p-1")
 
 	tests := []struct {
 		name     string
@@ -125,6 +141,36 @@ func TestResolveEndpointIDEndpointByValue(t *testing.T) {
 			wantID:   knownUUID,
 		},
 		{
+			name:     "pointer to string id",
+			endpoint: &stringID,
+			wantID:   "p-1",
+		},
+		{
+			name:     "pointer to int64 id",
+			endpoint: &int64ID,
+			wantID:   int64(42),
+		},
+		{
+			name:     "pointer to uuid id",
+			endpoint: &knownUUID,
+			wantID:   knownUUID,
+		},
+		{
+			name:     "named string id",
+			endpoint: endpointByValueStringID("p-1"),
+			wantID:   "p-1",
+		},
+		{
+			name:     "named int id",
+			endpoint: endpointByValueIntID(42),
+			wantID:   42,
+		},
+		{
+			name:     "pointer to named string id",
+			endpoint: &namedStringID,
+			wantID:   "p-1",
+		},
+		{
 			name:     "gremlin-go vertex object",
 			endpoint: gremlinVertexEndpointByValue,
 			wantID:   gremlinVertexEndpointByValue,
@@ -158,43 +204,43 @@ func TestResolveEndpointIDEndpointByValue(t *testing.T) {
 			name:     "nil embedded vertex pointer by value",
 			endpoint: endpointByValueEmbeddedPointer{Name: "a"},
 			wantErr: "endpoint of type driver_test.endpointByValueEmbeddedPointer" +
-				" has a nil embedded *gsmtypes.Vertex",
+				" has a nil embedded *gsmtypes.Vertex" + endpointByValueNilEmbeddedHint,
 		},
 		{
 			name:     "nil embedded vertex pointer by pointer",
 			endpoint: &endpointByValueEmbeddedPointer{Name: "a"},
 			wantErr: "endpoint of type *driver_test.endpointByValueEmbeddedPointer" +
-				" has a nil embedded *gsmtypes.Vertex",
+				" has a nil embedded *gsmtypes.Vertex" + endpointByValueNilEmbeddedHint,
 		},
 		{
 			name:     "gremlin-go edge is not a vertex id",
 			endpoint: &gremlingo.Edge{},
 			wantErr: "endpoint of type *gremlingo.Edge" +
-				" is not a GSM vertex and cannot be a vertex id",
+				" is not a GSM vertex and cannot be a vertex id" + endpointByValueNotVertexHint,
 		},
 		{
 			name:     "gremlin-go traversal is not a vertex id",
 			endpoint: gremlingo.T__.V(),
 			wantErr: "endpoint of type *gremlingo.GraphTraversal" +
-				" is not a GSM vertex and cannot be a vertex id",
+				" is not a GSM vertex and cannot be a vertex id" + endpointByValueNotVertexHint,
 		},
 		{
 			name:     "time.Time is not a vertex id",
 			endpoint: time.Time{},
 			wantErr: "endpoint of type time.Time" +
-				" is not a GSM vertex and cannot be a vertex id",
+				" is not a GSM vertex and cannot be a vertex id" + endpointByValueNotVertexHint,
 		},
 		{
 			name:     "non-vertex struct",
 			endpoint: endpointByValueNotVertex{Name: "x"},
 			wantErr: "endpoint of type driver_test.endpointByValueNotVertex" +
-				" is not a GSM vertex and cannot be a vertex id",
+				" is not a GSM vertex and cannot be a vertex id" + endpointByValueNotVertexHint,
 		},
 		{
 			name:     "pointer to non-vertex struct",
 			endpoint: &endpointByValueNotVertex{Name: "x"},
 			wantErr: "endpoint of type *driver_test.endpointByValueNotVertex" +
-				" is not a GSM vertex and cannot be a vertex id",
+				" is not a GSM vertex and cannot be a vertex id" + endpointByValueNotVertexHint,
 		},
 	}
 
@@ -225,6 +271,7 @@ func TestEdgeQueryEndpointByValue(t *testing.T) {
 	t.Parallel()
 	person := endpointByValuePersonWithID("p-1")
 	topic := endpointByValueTopic{ID: "t-1", Title: "go"}
+	stringID := "p-1"
 
 	type buildFunc func(q *driver.Query[endpointByValueFollows]) *driver.Query[endpointByValueFollows]
 
@@ -241,6 +288,16 @@ func TestEdgeQueryEndpointByValue(t *testing.T) {
 			},
 			byPointer: func(q *driver.Query[endpointByValueFollows]) *driver.Query[endpointByValueFollows] {
 				return q.From(&person)
+			},
+			want: "g.V('p-1').outE().hasLabel('endpoint_by_value_follows')",
+		},
+		{
+			name: "from raw string id",
+			byValue: func(q *driver.Query[endpointByValueFollows]) *driver.Query[endpointByValueFollows] {
+				return q.From(stringID)
+			},
+			byPointer: func(q *driver.Query[endpointByValueFollows]) *driver.Query[endpointByValueFollows] {
+				return q.From(&stringID)
 			},
 			want: "g.V('p-1').outE().hasLabel('endpoint_by_value_follows')",
 		},
@@ -322,7 +379,7 @@ func TestEdgeEndpointErrorsEndpointByValue(t *testing.T) {
 				)
 			},
 			wantErr: "create edge to vertex: endpoint of type" +
-				" driver_test.endpointByValueNotVertex is not a GSM vertex and cannot be a vertex id",
+				" driver_test.endpointByValueNotVertex is not a GSM vertex and cannot be a vertex id" + endpointByValueNotVertexHint,
 		},
 		{
 			name: "query from typed nil pointer",
@@ -350,7 +407,7 @@ func TestEdgeEndpointErrorsEndpointByValue(t *testing.T) {
 				return err
 			},
 			wantErr: "to vertex: endpoint of type *driver_test.endpointByValueNotVertex" +
-				" is not a GSM vertex and cannot be a vertex id",
+				" is not a GSM vertex and cannot be a vertex id" + endpointByValueNotVertexHint,
 		},
 	}
 

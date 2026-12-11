@@ -135,8 +135,9 @@ func updateEdge[E any](db *GremlinDriver, value *E) error {
 }
 
 // resolveEndpointID resolves a CreateEdge/SaveEdge or From/To endpoint into a
-// vertex ID. GSM vertex structs contribute their ID, by pointer or by value.
-// Other structs are rejected. Any other non-nil value is a raw vertex ID.
+// vertex ID. A GSM vertex struct, by pointer or by value, gives its ID. A
+// struct that is not a vertex and a nil pointer give an error. Any other
+// value is a raw vertex ID.
 func resolveEndpointID(endpoint any) (any, error) {
 	if endpoint == nil {
 		return nil, errors.New("endpoint is nil")
@@ -146,7 +147,7 @@ func resolveEndpointID(endpoint any) (any, error) {
 		return nil, err
 	}
 	if !isVertex {
-		return endpoint, nil
+		return rawEndpointID(endpoint), nil
 	}
 	id := vertex.GetVertexID()
 	if id == nil {
@@ -186,7 +187,9 @@ func endpointVertex(endpoint any) (gsmtypes.VertexType, bool, error) {
 		value = addressable
 	case value.Kind() == reflect.Struct && !rawIDStructTypes[reflect.TypeOf(endpoint)]:
 		return nil, false, fmt.Errorf(
-			"endpoint of type %T is not a GSM vertex and cannot be a vertex id", endpoint,
+			"endpoint of type %T is not a GSM vertex and cannot be a vertex id;"+
+				" pass a struct that embeds gsmtypes.Vertex, or its ID",
+			endpoint,
 		)
 	default:
 		return nil, false, nil
@@ -196,11 +199,51 @@ func endpointVertex(endpoint any) (gsmtypes.VertexType, bool, error) {
 	// the error can name the field type.
 	if embedded := nilEmbeddedVertex(value); embedded != nil {
 		return nil, false, fmt.Errorf(
-			"endpoint of type %T has a nil embedded %s", endpoint, embedded,
+			"endpoint of type %T has a nil embedded %s;"+
+				" set it, or embed gsmtypes.Vertex by value",
+			endpoint, embedded,
 		)
 	}
 	vertex, ok := reflect.TypeAssert[gsmtypes.VertexType](value)
 	return vertex, ok, nil
+}
+
+// rawIDBaseTypes holds the string and integer base types. A named type of
+// one of these kinds converts to the base type with the same kind.
+var rawIDBaseTypes = []reflect.Type{
+	reflect.TypeFor[string](),
+	reflect.TypeFor[int](),
+	reflect.TypeFor[int8](),
+	reflect.TypeFor[int16](),
+	reflect.TypeFor[int32](),
+	reflect.TypeFor[int64](),
+	reflect.TypeFor[uint](),
+	reflect.TypeFor[uint8](),
+	reflect.TypeFor[uint16](),
+	reflect.TypeFor[uint32](),
+	reflect.TypeFor[uint64](),
+}
+
+// rawEndpointID returns a raw vertex ID in a form that gremlin-go can send.
+// The gremlin-go serializer selects the type by an exact type match, so it
+// rejects pointers and named types such as `type PersonID string`. Thus
+// this function follows pointers and converts a named string or integer to
+// its base type. The allow-listed struct types stay unchanged. The caller
+// rejects nil pointers before this function.
+func rawEndpointID(endpoint any) any {
+	if rawIDStructTypes[reflect.TypeOf(endpoint)] {
+		return endpoint
+	}
+	value := reflect.ValueOf(endpoint)
+	for value.Kind() == reflect.Pointer {
+		value = value.Elem()
+	}
+	for _, baseType := range rawIDBaseTypes {
+		if value.Kind() == baseType.Kind() {
+			return value.Convert(baseType).Interface()
+		}
+	}
+	return value.Interface()
 }
 
 // dereferenceEndpoint removes pointer levels from value. It stops at a pointer
