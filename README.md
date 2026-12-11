@@ -124,7 +124,7 @@ existing element drops the stored property. With `omitempty`, a nil pointer fiel
 ```go
 type User struct {
     gsmtypes.Vertex
-    Nick     *string `gremlin:"nick"`               // nil clears "nick" on Save
+    Nickname *string `gremlin:"nickname"`           // nil clears "nickname" on Save
     Metadata *string `gremlin:"metadata,omitempty"` // nil keeps "metadata" on Save
 }
 ```
