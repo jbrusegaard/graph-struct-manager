@@ -61,9 +61,25 @@ type QueryCondition struct {
 
 var (
 	errUnsupportedOperator = errors.New("unsupported operator")
-	errContainsNotString   = errors.New("value must be of type string")
+	errContainsNotString   = errors.New("value must be a string")
 	errNilTraversal        = errors.New("traversal is nil")
 )
+
+// containsText returns the text for a CONTAINS condition. It accepts a string,
+// a named string type, and a non-nil pointer to one of these.
+func containsText(value any) (string, error) {
+	rv := reflect.ValueOf(value)
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return "", fmt.Errorf("%w, got a nil %T", errContainsNotString, value)
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() != reflect.String {
+		return "", fmt.Errorf("%w, got %T", errContainsNotString, value)
+	}
+	return rv.String(), nil
+}
 
 // setErr records a builder error. It keeps the first error, because the first
 // error identifies the call that broke the query. A later error is often only
@@ -95,13 +111,11 @@ func conditionPredicate(operator comparator.Comparator, value any) (any, bool, e
 	case comparator.LTE, "lte":
 		return gremlingo.P.Lte(value), false, nil
 	case comparator.CONTAINS:
-		strVal, ok := value.(string)
-		if !ok {
-			// A named string type or a *string is not converted. The caller
-			// must pass a plain string.
-			return nil, false, fmt.Errorf("%w, got %T; pass a string", errContainsNotString, value)
+		text, err := containsText(value)
+		if err != nil {
+			return nil, false, err
 		}
-		return gremlingo.TextP.Containing(strVal), false, nil
+		return gremlingo.TextP.Containing(text), false, nil
 	case comparator.IN:
 		return gremlingo.P.Within(conditionValues(value)), false, nil
 	case comparator.WITHOUT:

@@ -851,7 +851,7 @@ users := driver.Model[TestVertex](db).
 
 `Where` rejects an operator that is not in the list above (the aliases `"eq"`, `"neq"`, `"gt"`,
 `"gte"`, `"lt"` and `"lte"` are also accepted). It also rejects `CONTAINS` with a value that is not
-of type `string` after serialization: convert a named string type or a `*string` to `string`.
+a string after serialization. A named string type and a non-nil `*string` are accepted.
 `WhereTraversal(nil)` and `PreQuery(nil)` are also errors. The query keeps the first error. The
 terminal methods (`Find`, `Take`, `Count`, `Delete`, `Updates`, and so on) then return the error
 and send no traversal. `BuildQuery` returns nil when the query has any error (also from `Edge`,

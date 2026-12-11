@@ -18,7 +18,7 @@ func (t whereValidationTags) SerializeGremlinValue() (string, error) {
 	return strings.Join(t, ","), nil
 }
 
-// whereValidationEmail is a named string type. CONTAINS does not accept it.
+// whereValidationEmail is a named string type. CONTAINS accepts it.
 type whereValidationEmail string
 
 type whereValidationUser struct {
@@ -248,28 +248,35 @@ func TestWhereValidationTranslation(t *testing.T) {
 				return driver.Model[whereValidationUser](db).Where("name", comparator.CONTAINS, 123)
 			},
 			wantErr:     driver.ErrContainsNotStringWhereValidationForTest,
-			wantErrText: `where name: operator "contains": value must be of type string, got int; pass a string`,
+			wantErrText: `where name: operator "contains": value must be a string, got int`,
 		},
+		// On main, the next two conditions were dropped.
 		{
 			name: "CONTAINS with a named string type",
 			build: func(db *driver.GremlinDriver) whereValidationQuery {
 				return driver.Model[whereValidationUser](db).
 					Where("name", comparator.CONTAINS, whereValidationEmail("al"))
 			},
-			wantErr: driver.ErrContainsNotStringWhereValidationForTest,
-			wantErrText: `where name: operator "contains": value must be of type string, ` +
-				`got driver_test.whereValidationEmail; pass a string`,
+			wantGremlin: "g.V().hasLabel('user').has('name',containing('al'))",
 		},
 		{
 			name: "CONTAINS with a string pointer",
 			build: func(db *driver.GremlinDriver) whereValidationQuery {
 				value := "al"
-				return driver.Model[whereValidationUser](
-					db,
-				).Where("name", comparator.CONTAINS, &value)
+				return driver.Model[whereValidationUser](db).
+					Where("name", comparator.CONTAINS, &value)
+			},
+			wantGremlin: "g.V().hasLabel('user').has('name',containing('al'))",
+		},
+		{
+			name: "CONTAINS with a nil string pointer",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				var value *string
+				return driver.Model[whereValidationUser](db).
+					Where("name", comparator.CONTAINS, value)
 			},
 			wantErr:     driver.ErrContainsNotStringWhereValidationForTest,
-			wantErrText: `where name: operator "contains": value must be of type string, got *string; pass a string`,
+			wantErrText: `where name: operator "contains": value must be a string, got a nil *string`,
 		},
 		{
 			name: "unknown operator ==",
@@ -444,7 +451,7 @@ func TestWhereValidationTerminalMethods(t *testing.T) {
 				return driver.Model[whereValidationUser](db).Where("name", comparator.CONTAINS, 123)
 			},
 			wantErr:     driver.ErrContainsNotStringWhereValidationForTest,
-			wantErrText: `where name: operator "contains": value must be of type string, got int; pass a string`,
+			wantErrText: `where name: operator "contains": value must be a string, got int`,
 		},
 		{
 			name: "WhereTraversal with nil",
