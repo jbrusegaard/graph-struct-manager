@@ -47,8 +47,11 @@ type Config struct {
 	Logger appLogger.Logger
 	// DropNilPointers makes Save and SaveEdge drop the stored property of
 	// every nil pointer field without omitempty, as if the field had the
-	// dropnil tag option. The default is false: a nil pointer field keeps
-	// the stored value.
+	// dropnil tag option. It covers pointer fields only, not slices or maps.
+	// The default is false: a nil pointer field keeps the stored value.
+	// Save writes the whole struct, so a nil pointer field in a struct from
+	// Select or a hand-built struct drops the stored value. Use Update or
+	// Updates for partial changes.
 	DropNilPointers bool
 }
 

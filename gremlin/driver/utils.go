@@ -648,6 +648,11 @@ func structToMapWithNilFields(
 			continue
 		}
 
+		if isNilDropNilCollection(fieldSchema, fieldValue) {
+			nilFields = append(nilFields, fieldSchema)
+			continue
+		}
+
 		// Check if field is a pointer: unset (nil) pointer fields are skipped,
 		// otherwise dereference to get the actual value.
 		if fieldValue.Kind() == reflect.Pointer {

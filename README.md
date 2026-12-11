@@ -117,25 +117,6 @@ type User struct {
 - Nil slices and maps (empty non-nil slices and maps are written)
 - Any type with a zero value
 
-**Nil pointers on update:** by default, `Save` / `SaveEdge` skip a nil pointer field, and the stored value stays.
-Add the `dropnil` option to drop the stored property instead, in the same traversal as the write.
-If a field has both `omitempty` and `dropnil`, `omitempty` wins: the nil field is skipped and the stored value stays.
-`Create` / `CreateEdge` write nothing for a nil pointer field. `RemoveProperty` still drops any property.
-
-```go
-type User struct {
-    gsmtypes.Vertex
-    Name     string  `gremlin:"name"`
-    Nickname *string `gremlin:"nickname,dropnil"`  // nil drops "nickname" on Save
-    Bio      *string `gremlin:"bio"`               // nil keeps "bio" on Save
-    Motto    *string `gremlin:"motto,omitempty"`   // nil keeps "motto" on Save
-}
-```
-
-A property is dropped only if no other field with the same tag writes a value or is skipped by `omitempty`.
-The `id` and the tracked last-modified property are never dropped. To drop nil pointer properties for every field
-without `omitempty`, set `Config.DropNilPointers` to `true`.
-
 **When to use omitempty:**
 - Optional fields that should not create properties in the graph when empty
 - Reducing graph storage by not storing empty/default values
@@ -157,6 +138,43 @@ err := driver.Create(db, &newUser)
 // Only "name" and "email" properties will be created in the graph
 // (assuming other fields have omitempty)
 ```
+
+### Using dropnil
+
+By default, `Save` / `SaveEdge` skip a nil pointer field, and the stored value stays. Add the `dropnil` option to
+drop the stored property instead. The drop runs in the same traversal as the write.
+
+```go
+type User struct {
+    gsmtypes.Vertex
+    Name     string  `gremlin:"name"`
+    Nickname *string `gremlin:"nickname,dropnil"` // nil drops "nickname" on Save
+    Bio      *string `gremlin:"bio"`              // nil keeps "bio" on Save
+    Motto    *string `gremlin:"motto,omitempty"`  // nil keeps "motto" on Save
+}
+```
+
+**Rules:**
+- `dropnil` acts on pointer, slice and map fields. It has no effect on other fields.
+- A nil slice or a nil map with `dropnil` is not written, and its stored property is dropped. An empty non-nil
+  slice or map is written.
+- If a field has both `omitempty` and `dropnil`, `omitempty` wins. The nil field is skipped and the stored value stays.
+- `Create` / `CreateEdge` write nothing for a nil `dropnil` field. `RemoveProperty` still drops any property.
+- Options are lower case and comma-separated, with no spaces, like `omitempty`. A misspelled option is ignored.
+
+**Risk:** `Save` writes the whole struct. If you load the struct with `Select`, or build it by hand with only some
+fields set, a nil `dropnil` field drops the stored value. Use `Update` / `Updates` for partial changes.
+A stored value that could not be loaded into a pointer field leaves the field nil. With `dropnil`, a later `Save`
+drops that property.
+
+**All pointer fields:** set `Config.DropNilPointers` to `true` to make every nil pointer field without `omitempty` act
+as if it had `dropnil`. The setting covers `*T`, `*[]T`, `**T`, serializer pointers, and pointer fields in embedded
+value structs. It does not cover slice or map fields. The risk above then applies to every pointer field. To keep
+the stored value of a pointer field when it is nil, add `omitempty` to the field. On a pointer field, `omitempty`
+has no other effect.
+
+**Details:** a property is dropped only if no other field with the same tag writes a value or is skipped by
+`omitempty`. The `id` and the tracked last-modified property are never dropped.
 
 ### Custom Property Serialization
 
@@ -603,7 +621,9 @@ type Config struct {
     IDGenerator func() any      // Custom ID generator function
     Logger      log.Logger      // Custom logger (optional, defaults to the built-in logger)
     // DropNilPointers makes Save / SaveEdge drop the stored property of every nil pointer
-    // field without omitempty, as if the field had the dropnil option (default false)
+    // field without omitempty, as if the field had the dropnil option (default false).
+    // Pointer fields only. Risk: Save of a Select-loaded or hand-built struct drops every
+    // nil pointer property; use Update / Updates for partial changes. See "Using dropnil".
     DropNilPointers bool
 }
 ```

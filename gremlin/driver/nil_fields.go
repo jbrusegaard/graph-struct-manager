@@ -7,7 +7,8 @@ import (
 
 // propertiesToClear returns the sorted, unique property names that an
 // update drops. A name is dropped only when all of these are true:
-//   - A nil pointer field with the name has dropnil, or dropAllNil is true.
+//   - A nil field with the name has dropnil, or dropAllNil is true. Only
+//     pointer fields reach this function without dropnil.
 //   - No field with the name wrote a value.
 //   - No field with the name was skipped by omitempty. Two fields can share a
 //     tag (an embedded field and an outer field), and omitempty keeps the
@@ -37,6 +38,19 @@ func propertiesToClear(
 	slices.Sort(names)
 	// Two nil fields with dropnil can share a tag.
 	return slices.Compact(names)
+}
+
+// isNilDropNilCollection reports whether the field is a nil slice or a nil
+// map with the dropnil tag option. Such a field is not written and acts like
+// a nil pointer: without the check, an update writes an empty list or a null
+// value instead of a drop. An empty non-nil slice or map is not nil, so it is
+// written. Config.DropNilPointers does not apply here: it covers pointers only.
+func isNilDropNilCollection(field *fieldSchema, value reflect.Value) bool {
+	if !field.dropNil {
+		return false
+	}
+	kind := value.Kind()
+	return (kind == reflect.Slice || kind == reflect.Map) && value.IsNil()
 }
 
 // propertyNamesToDrop returns the sorted names of the properties that a
