@@ -592,6 +592,41 @@ GraphStructManager supports multiple database backends:
 - **`driver.Gremlin`** (default) - Standard Apache TinkerPop Gremlin Server
 - **`driver.Neptune`** - AWS Neptune with Neptune-specific optimizations for handling slices and maps
 
+#### Slice storage
+
+A non-empty slice field on a vertex is stored as one property per element. `Create`, `Save`, `Update`, and `Updates` all write the same shape:
+
+- `driver.Gremlin`: `property(list, 'tags', 'x').property(list, 'tags', 'y')`
+- `driver.Neptune`: `property(set, 'tags', 'x').property(set, 'tags', 'y')`
+
+`Save` and `Update` remove the old elements first. A pointer element is stored by value. A nil element is not stored.
+
+Empty and nil slices:
+
+- `driver.Gremlin`: `Save` writes an empty or nil slice as one property that holds an empty list. It loads as an empty slice. `Update` with an empty or nil slice removes the property. The field then loads as nil.
+- `driver.Neptune`: an empty or nil slice writes no property.
+
+Special values with `driver.Gremlin`:
+
+- A slice with `uint8` elements (`[]byte`, `json.RawMessage`, other named byte slices) is binary data. It is stored as one single-cardinality property.
+- A slice that has a slice or an array as an element (for example `[]any{[]any{1, 2}}`) is stored as one single-cardinality property. One property per element cannot keep the nesting when it loads.
+- A `uuid.UUID` is an array, but gremlin-go writes it as one value. A slice of UUIDs is stored per element.
+
+`driver.Neptune` stores every slice as a set. Repeated elements are stored once, and the order is not kept. This also applies to a `[]byte`, which is stored per byte. Do not store binary data in a slice field with `driver.Neptune`.
+
+Queries on a slice field:
+
+- Each comparison matches a vertex if one element matches.
+- `comparator.EQ` tests membership: `Where("tags", comparator.EQ, "x")`.
+- `comparator.CONTAINS` is a substring test on each element.
+- `comparator.NEQ` and `comparator.WITHOUT` do not exclude a vertex that holds the value, because another element can match. To exclude it, use `WhereTraversal(gremlingo.T__.Not(gremlingo.T__.Has("tags", "x")))`.
+- `Where` with a whole slice (`Where("tags", comparator.EQ, []string{"x", "y"})`) does not match. Compare one element, or use `comparator.IN` to match any of several values.
+- `RawQuery.Next` returns one element for a slice property. Use `Find` or `Take` to load the whole slice.
+
+Known limitation: a slice in a field with the declared type `any` is stored per element like any other slice. A one-element slice then loads back as a single value, not as a slice. Use a field with a slice type.
+
+Data from earlier releases: `Save` and `Create` with `driver.Gremlin` stored a slice as one property that holds the whole list. This data loads correctly. `Where` on one element does not match it. The next `Save` of the vertex, or an `Update` of that field, writes the per-element shape.
+
 **Example:**
 
 ```go
@@ -1154,7 +1189,7 @@ func (q *Query[T]) Dedup() *Query[T]
 ```go
 // Remove duplicates
 uniqueUsers := driver.Model[TestVertex](db).
-    Where("tags", comparator.CONTAINS, "developer").
+    Where("tags", comparator.EQ, "developer").
     Dedup()
 
 // Chain with other operations
@@ -1697,7 +1732,7 @@ func advancedQueries(db *driver.GremlinDriver) {
     seniorDevelopers, err := driver.Model[TestVertex](db).
         Where("age", comparator.GTE, 25).
         Where("experience", comparator.GT, 3).
-        Where("tags", comparator.CONTAINS, "senior").
+        Where("tags", comparator.EQ, "senior").
         OrderBy("experience", driver.Desc).
         Find()
 
@@ -1721,11 +1756,11 @@ func advancedQueries(db *driver.GremlinDriver) {
 
     // Count and statistics
     totalDevelopers, err := driver.Model[TestVertex](db).
-        Where("tags", comparator.CONTAINS, "developer").
+        Where("tags", comparator.EQ, "developer").
         Count()
 
     juniorCount, err := driver.Model[TestVertex](db).
-        Where("tags", comparator.CONTAINS, "junior").
+        Where("tags", comparator.EQ, "junior").
         Count()
 
     fmt.Printf("Total developers: %d, Junior: %d\n", totalDevelopers, juniorCount)
