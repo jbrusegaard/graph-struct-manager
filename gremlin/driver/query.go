@@ -334,11 +334,9 @@ func (q *Query[T]) Find() ([]T, error) {
 	results := make([]T, 0, len(queryResults))
 	for _, result := range queryResults {
 		var v T
-		narrowed, unloadErr := UnloadGremlinResultIntoStructReportingNarrowed(&v, result)
-		if unloadErr != nil {
+		if unloadErr := q.unloadResult(&v, result); unloadErr != nil {
 			return nil, unloadErr
 		}
-		q.logNarrowedProperties(narrowed)
 		if findHookErr := runAfterFindHook(q.db, &v); findHookErr != nil {
 			return nil, findHookErr
 		}
@@ -369,11 +367,9 @@ func (q *Query[T]) Take() (T, error) {
 		return v, fmt.Errorf("query take: %w", err)
 	}
 
-	narrowed, unloadErr := UnloadGremlinResultIntoStructReportingNarrowed(&v, result)
-	if unloadErr != nil {
+	if unloadErr := q.unloadResult(&v, result); unloadErr != nil {
 		return v, unloadErr
 	}
-	q.logNarrowedProperties(narrowed)
 
 	if findHookErr := runAfterFindHook(q.db, &v); findHookErr != nil {
 		return v, findHookErr
@@ -433,11 +429,9 @@ func (q *Query[T]) ID(id any) (T, error) {
 		}
 		return v, fmt.Errorf("query id lookup: %w", err)
 	}
-	narrowed, unloadErr := UnloadGremlinResultIntoStructReportingNarrowed(&v, result)
-	if unloadErr != nil {
+	if unloadErr := q.unloadResult(&v, result); unloadErr != nil {
 		return v, unloadErr
 	}
-	q.logNarrowedProperties(narrowed)
 	if findHookErr := runAfterFindHook(q.db, &v); findHookErr != nil {
 		return v, findHookErr
 	}
@@ -658,22 +652,18 @@ func (q *Query[T]) applyPropertyUpdate(
 	return query
 }
 
-// logNarrowedProperties warns about properties that held several values for a
-// single-valued field. Keeping the first value matches Gremlin's own narrowing,
-// but it is silent data loss, so it is surfaced rather than left to be found by
-// noticing a field is unexpectedly blank or stale.
-func (q *Query[T]) logNarrowedProperties(narrowed []NarrowedProperty) {
-	for _, property := range narrowed {
-		q.db.logger.Warnf(
-			"gremlin property %q holds %d values for single-valued field %s.%s; "+
-				"kept the first and discarded %d",
-			property.Property,
-			property.Discarded+1,
-			reflect.TypeFor[T]().Name(),
-			property.Field,
-			property.Discarded,
-		)
+// unloadResult unloads result into v and logs a warning for each property
+// that was narrowed or skipped. Keeping the first value matches Gremlin's own
+// narrowing, and skipping a value that does not fit avoids a wrong number.
+// Both are silent data loss, so they are surfaced rather than left to be
+// found by noticing a field is unexpectedly blank or stale.
+func (q *Query[T]) unloadResult(v *T, result *gremlingo.Result) error {
+	report, err := unloadGremlinResultReporting(v, result)
+	if err != nil {
+		return err
 	}
+	logUnloadReport(q.db.logger, reflect.TypeFor[T]().Name(), report)
+	return nil
 }
 
 // BuildQuery constructs the Gremlin traversal from the query conditions
