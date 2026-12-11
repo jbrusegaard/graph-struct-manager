@@ -23,6 +23,7 @@ type fieldSchema struct {
 	tagName         string
 	subTraversalTag string
 	omitEmpty       bool
+	dropNil         bool
 	isEdge          bool
 	// isSerializer marks fields whose type implements
 	// gsmtypes.SerializerType; structToMap serializes them before writing.
@@ -300,6 +301,7 @@ func collectMapFields(rt reflect.Type, index []int) []fieldSchema {
 			goName:       field.Name,
 			tagName:      tagParts.name,
 			omitEmpty:    tagParts.omitEmpty,
+			dropNil:      tagParts.dropNil,
 			isSerializer: typeImplementsSerializer(field.Type),
 		})
 	}

@@ -139,6 +139,43 @@ err := driver.Create(db, &newUser)
 // (assuming other fields have omitempty)
 ```
 
+### Using dropnil
+
+By default, `Save` / `SaveEdge` skip a nil pointer field, and the stored value stays. Add the `dropnil` option to
+drop the stored property instead. The drop runs in the same traversal as the write.
+
+```go
+type User struct {
+    gsmtypes.Vertex
+    Name     string  `gremlin:"name"`
+    Nickname *string `gremlin:"nickname,dropnil"` // nil drops "nickname" on Save
+    Bio      *string `gremlin:"bio"`              // nil keeps "bio" on Save
+    Motto    *string `gremlin:"motto,omitempty"`  // nil keeps "motto" on Save
+}
+```
+
+**Rules:**
+- `dropnil` acts on pointer, slice and map fields. It has no effect on other fields.
+- A nil slice or a nil map with `dropnil` is not written, and its stored property is dropped. An empty non-nil
+  slice or map is written.
+- If a field has both `omitempty` and `dropnil`, `omitempty` wins. The nil field is skipped and the stored value stays.
+- `Create` / `CreateEdge` write nothing for a nil `dropnil` field. `RemoveProperty` still drops any property.
+- Options are lower case and comma-separated, with no spaces, like `omitempty`. A misspelled option is ignored.
+
+**Risk:** `Save` writes the whole struct. If you load the struct with `Select`, or build it by hand with only some
+fields set, a nil `dropnil` field drops the stored value. Use `Update` / `Updates` for partial changes.
+A stored value that could not be loaded into a pointer field leaves the field nil. With `dropnil`, a later `Save`
+drops that property.
+
+**All pointer fields:** set `Config.DropNilPointers` to `true` to make every nil pointer field without `omitempty` act
+as if it had `dropnil`. The setting covers `*T`, `*[]T`, `**T`, serializer pointers, and pointer fields in embedded
+value structs. It does not cover slice or map fields. The risk above then applies to every pointer field. To keep
+the stored value of a pointer field when it is nil, add `omitempty` to the field. On a pointer field, `omitempty`
+has no other effect.
+
+**Details:** a property is dropped only if no other field with the same tag writes a value or is skipped by
+`omitempty`. The `id` and the tracked last-modified property are never dropped.
+
 ### Custom Property Serialization
 
 Gremlin property values must be primitives, so types it cannot store natively (maps, nested
@@ -209,7 +246,8 @@ loaded, err := driver.Model[Server](db).ID(server.ID)
 - Both value and pointer receivers work for `SerializeGremlinValue`; `DeserializeGremlinValue`
   must use a pointer receiver so it can populate the field
 - Pointer fields (e.g. `*Attributes`) are supported: nil pointers are skipped on write and the
-  field is allocated automatically on read
+  field is allocated automatically on read. With `dropnil`, `Save` / `SaveEdge` drop the stored
+  property of a nil pointer field
 - `omitempty` is evaluated against the original value, before serialization
 - Serialization and deserialization errors abort the operation and are returned with the
   property name wrapped in the error
@@ -582,6 +620,11 @@ type Config struct {
     Driver      DatabaseDriver  // Database driver type (Gremlin or Neptune)
     IDGenerator func() any      // Custom ID generator function
     Logger      log.Logger      // Custom logger (optional, defaults to the built-in logger)
+    // DropNilPointers makes Save / SaveEdge drop the stored property of every nil pointer
+    // field without omitempty, as if the field had the dropnil option (default false).
+    // Pointer fields only. Risk: Save of a Select-loaded or hand-built struct drops every
+    // nil pointer property; use Update / Updates for partial changes. See "Using dropnil".
+    DropNilPointers bool
 }
 ```
 
