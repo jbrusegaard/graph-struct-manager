@@ -3,6 +3,7 @@ package driver_test
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -34,6 +35,116 @@ type lossyLoadVertex struct {
 
 func lossyLoadResult(data map[any]any) *gremlingo.Result {
 	return &gremlingo.Result{Data: data}
+}
+
+// Each row loads one stored value into one field. A value that does not fit
+// must leave the field at its zero value and give exactly one skip entry.
+// Before the fix, no row gave an entry.
+func TestLossyLoadNumericFit(t *testing.T) {
+	t.Parallel()
+
+	type skip struct {
+		stored string
+		reason string
+	}
+	cases := []struct {
+		name     string
+		property string
+		field    string
+		stored   any
+		want     any
+		skip     *skip
+	}{
+		// Confirmed cases from the bug report.
+		{
+			"StringIntoInt32", "i32", "I32", "42", int32(0),
+			&skip{"string", "cannot convert string to int32"},
+		},
+		{
+			"StringIntoBool", "flag", "Flag", "yes", false,
+			&skip{"string", "cannot convert string to bool"},
+		},
+
+		// Lossless conversions still load.
+		{"Int64FiveIntoInt8", "i8", "I8", int64(5), int8(5), nil},
+		{"Int32IntoInt64", "i64", "I64", int32(-7), int64(-7), nil},
+		{"Uint64IntoUint8", "u8", "U8", uint64(9), uint8(9), nil},
+		{"Int64IntoFloat64", "f64", "F64", int64(3), float64(3), nil},
+
+		// Slice elements.
+		{
+			"SliceElementsSkipped", "i8s", "I8s",
+			[]any{int64(1), true, "x", nil, int64(-128)},
+			[]int8{1, 0, 0, 0, -128},
+			&skip{
+				"[]interface {}",
+				"element 1: cannot convert bool to int8; element 2: cannot convert string to int8",
+			},
+		},
+		{"SliceElementsFit", "i8s", "I8s", []any{int64(1), int32(-2)}, []int8{1, -2}, nil},
+		{"NilSliceElementNotReported", "i8s", "I8s", []any{nil, int64(4)}, []int8{0, 4}, nil},
+
+		// No value is not a skipped value.
+		{"NilValueNotReported", "i8", "I8", nil, int8(0), nil},
+		{"EmptyListNotReported", "i8", "I8", []any{}, int8(0), nil},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var v lossyLoadVertex
+			report, err := driver.UnloadReportingForLossyLoadTest(
+				&v, map[any]any{tc.property: tc.stored},
+			)
+			if err != nil {
+				t.Fatalf("unload returned error: %v", err)
+			}
+			got := reflect.ValueOf(v).FieldByName(tc.field).Interface()
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf(
+					"%s = %s, want %s",
+					tc.field,
+					lossyLoadFormat(got),
+					lossyLoadFormat(tc.want),
+				)
+			}
+			var want []driver.SkippedPropertyLossyLoad
+			if tc.skip != nil {
+				want = []driver.SkippedPropertyLossyLoad{{
+					Property:   tc.property,
+					Field:      tc.field,
+					StoredType: tc.skip.stored,
+					Reason:     tc.skip.reason,
+				}}
+			}
+			if !slices.Equal(report.Skipped, want) {
+				t.Errorf("skipped = %+v, want %+v", report.Skipped, want)
+			}
+			if len(report.Narrowed) != 0 {
+				t.Errorf("narrowed = %+v, want none", report.Narrowed)
+			}
+		})
+	}
+}
+
+// lossyLoadFormat prints pointer elements, so that a failure shows the value.
+func lossyLoadFormat(v any) string {
+	switch typed := v.(type) {
+	case *int8:
+		if typed != nil {
+			return fmt.Sprintf("&%d", *typed)
+		}
+	case []*int32:
+		parts := make([]string, len(typed))
+		for i, p := range typed {
+			parts[i] = "nil"
+			if p != nil {
+				parts[i] = fmt.Sprintf("&%d", *p)
+			}
+		}
+		return fmt.Sprint(parts)
+	}
+	return fmt.Sprintf("%#v", v)
 }
 
 // The existing exported functions keep their behaviour: no error for a value
@@ -91,6 +202,62 @@ type lossyLoadOwner struct {
 	Friends []lossyLoadRelated `               gremlinEdge:"friend,out"`
 }
 
+// Preloaded related vertices report their skipped and narrowed properties
+// with the edge field as a prefix, and report a dropped related vertex.
+func TestLossyLoadPreloadedVertices(t *testing.T) {
+	t.Parallel()
+	var v lossyLoadOwner
+	report, err := driver.UnloadReportingForLossyLoadTest(&v, map[any]any{
+		"name": "owner",
+		"Best": []any{map[any]any{"age": "old", "name": []any{"x", "y"}}},
+		"Friends": []any{
+			map[any]any{"age": int64(20)},
+			map[any]any{"broken": "anything"},
+			map[any]any{"age": true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("unload returned error: %v", err)
+	}
+	if v.Best == nil || v.Best.Age != 0 || v.Best.Name != "x" {
+		t.Errorf("Best = %+v, want Age 0 and Name x", v.Best)
+	}
+	if len(v.Friends) != 2 || v.Friends[0].Age != 20 || v.Friends[1].Age != 0 {
+		t.Errorf("Friends = %+v, want ages [20 0]", v.Friends)
+	}
+	wantSkipped := []driver.SkippedPropertyLossyLoad{
+		{
+			Property:   "age",
+			Field:      "Best.Age",
+			StoredType: "string",
+			Reason:     "cannot convert string to int8",
+		},
+		{
+			Property:   "age",
+			Field:      "Friends[2].Age",
+			StoredType: "bool",
+			Reason:     "cannot convert bool to int8",
+		},
+	}
+	if !slices.Equal(report.Skipped, wantSkipped) {
+		t.Errorf("skipped = %+v, want %+v", report.Skipped, wantSkipped)
+	}
+	wantNarrowed := []driver.NarrowedProperty{{Property: "name", Field: "Best.Name", Discarded: 1}}
+	if !slices.Equal(report.RelatedNarrowed, wantNarrowed) {
+		t.Errorf("related narrowed = %+v, want %+v", report.RelatedNarrowed, wantNarrowed)
+	}
+	if len(report.Narrowed) != 0 {
+		t.Errorf("top-level narrowed = %+v, want none", report.Narrowed)
+	}
+	wantErrors := []string{
+		"load related vertex into field Friends[1]: deserialize property \"broken\" " +
+			"into field Broken: deserialize into driver_test.lossyLoadFailingValue: bad stored value",
+	}
+	if !slices.Equal(report.RelatedErrors, wantErrors) {
+		t.Errorf("related errors = %q, want %q", report.RelatedErrors, wantErrors)
+	}
+}
+
 type lossyLoadRecordingLogger struct {
 	mu    sync.Mutex
 	warns []string
@@ -106,8 +273,8 @@ func (l *lossyLoadRecordingLogger) Warnf(format string, args ...any) {
 	l.warns = append(l.warns, fmt.Sprintf(format, args...))
 }
 
-// The unload step of Find, Take and ID writes the narrowing warning to the
-// driver logger. Problems inside preloaded vertices give no warning.
+// The unload step of Take and ID writes one warning per affected property to
+// the driver logger.
 func TestLossyLoadWarningsReachLogger(t *testing.T) {
 	t.Parallel()
 	logger := &lossyLoadRecordingLogger{}
@@ -127,9 +294,205 @@ func TestLossyLoadWarningsReachLogger(t *testing.T) {
 	want := []string{
 		`gremlin property "name" holds 2 values for single-valued field lossyLoadOwner.Name; ` +
 			"kept the first and discarded 1",
+		"preloaded vertex for lossyLoadOwner was skipped: load related vertex into field " +
+			`Friends[0]: deserialize property "broken" into field Broken: ` +
+			"deserialize into driver_test.lossyLoadFailingValue: bad stored value",
+		`gremlin property "age" stored as string does not fit field lossyLoadOwner.Best.Age ` +
+			"and was skipped: cannot convert string to int8",
 	}
 	if !slices.Equal(logger.warns, want) {
 		t.Errorf("warnings =\n%q\nwant\n%q", logger.warns, want)
+	}
+}
+
+// A slice with several bad elements gives one warning for the property.
+func TestLossyLoadOneWarningPerSliceProperty(t *testing.T) {
+	t.Parallel()
+	logger := &lossyLoadRecordingLogger{}
+	v, err := driver.UnloadAndLogForLossyLoadTest[lossyLoadVertex](logger, map[any]any{
+		"i8s": []any{"x", int64(2), true},
+	})
+	if err != nil {
+		t.Fatalf("unload returned error: %v", err)
+	}
+	if !slices.Equal(v.I8s, []int8{0, 2, 0}) {
+		t.Errorf("I8s = %v, want [0 2 0]", v.I8s)
+	}
+	want := []string{
+		`gremlin property "i8s" stored as []interface {} does not fit field lossyLoadVertex.I8s ` +
+			"and was skipped: element 0: cannot convert string to int8; " +
+			"element 2: cannot convert bool to int8",
+	}
+	if !slices.Equal(logger.warns, want) {
+		t.Errorf("warnings =\n%q\nwant\n%q", logger.warns, want)
+	}
+}
+
+// A multi-valued property whose first value does not fit a single-valued
+// field is still reported as narrowed by the exported function, as before.
+// The skip is reported in addition.
+func TestLossyLoadNarrowedFirstValueDoesNotFit(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		stored     []any
+		wantReason string
+	}{
+		{"StringFirst", []any{"x", int64(1)}, "cannot convert string to int8"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var v lossyLoadVertex
+			narrowed, err := driver.UnloadGremlinResultIntoStructReportingNarrowed(
+				&v, lossyLoadResult(map[any]any{"i8": tc.stored}),
+			)
+			if err != nil {
+				t.Fatalf("unload returned error: %v", err)
+			}
+			wantNarrowed := []driver.NarrowedProperty{{Property: "i8", Field: "I8", Discarded: 1}}
+			if !slices.Equal(narrowed, wantNarrowed) {
+				t.Errorf("narrowed = %+v, want %+v", narrowed, wantNarrowed)
+			}
+			if v.I8 != 0 {
+				t.Errorf("I8 = %d, want 0", v.I8)
+			}
+			var reported lossyLoadVertex
+			report, err := driver.UnloadReportingForLossyLoadTest(
+				&reported, map[any]any{"i8": tc.stored},
+			)
+			if err != nil {
+				t.Fatalf("unload returned error: %v", err)
+			}
+			wantSkipped := []driver.SkippedPropertyLossyLoad{{
+				Property:   "i8",
+				Field:      "I8",
+				StoredType: reflect.TypeOf(tc.stored[0]).String(),
+				Reason:     tc.wantReason,
+			}}
+			if !slices.Equal(report.Skipped, wantSkipped) {
+				t.Errorf("skipped = %+v, want %+v", report.Skipped, wantSkipped)
+			}
+		})
+	}
+}
+
+type lossyLoadChain struct {
+	Name    string            `gremlin:"name"`
+	Best    *lossyLoadRelated `               gremlinEdge:"best,out"`
+	Friends []lossyLoadChain  `               gremlinEdge:"friend,out"`
+}
+
+// A preloaded vertex that does not load is reported with its full field
+// path, also when it is nested in another preloaded vertex.
+func TestLossyLoadRelatedErrorPaths(t *testing.T) {
+	t.Parallel()
+	broken := map[any]any{"broken": "anything"}
+	cases := []struct {
+		name string
+		data map[any]any
+		want []string
+	}{
+		{
+			"NestedPath",
+			map[any]any{"Friends": []any{
+				map[any]any{},
+				map[any]any{},
+				map[any]any{"Friends": []any{
+					map[any]any{"Best": []any{broken}},
+				}},
+			}},
+			[]string{
+				"load related vertex into field Friends[2].Friends[0].Best: " +
+					`deserialize property "broken" into field Broken: ` +
+					"deserialize into driver_test.lossyLoadFailingValue: bad stored value",
+			},
+		},
+		{
+			"NilEntry",
+			map[any]any{"Friends": []any{map[any]any{}, nil}},
+			[]string{
+				"load related vertex into field Friends[1]: related vertex is <nil>, not a map",
+			},
+		},
+		{
+			"NonMapEntry",
+			map[any]any{"Best": []any{"text"}},
+			[]string{"load related vertex into field Best: related vertex is string, not a map"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var v lossyLoadChain
+			report, err := driver.UnloadReportingForLossyLoadTest(&v, tc.data)
+			if err != nil {
+				t.Fatalf("unload returned error: %v", err)
+			}
+			if !slices.Equal(report.RelatedErrors, tc.want) {
+				t.Errorf("related errors =\n%q\nwant\n%q", report.RelatedErrors, tc.want)
+			}
+		})
+	}
+}
+
+// Find logs a skipped value once for each property, field, stored type and
+// kind of reason, with the number of rows and the first reason. The
+// narrowing warning is logged for each row, as before.
+func TestLossyLoadFindAggregatesSkips(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		rows []map[any]any
+		want []string
+	}{
+		{
+			"SameReasonInThreeRows",
+			[]map[any]any{
+				{"i32": "a", "text": []any{"a", "b"}},
+				{"i32": "b"},
+				{"i32": "c", "text": []any{"c", "d"}},
+			},
+			[]string{
+				`gremlin property "text" holds 2 values for single-valued field ` +
+					"lossyLoadVertex.Text; kept the first and discarded 1",
+				`gremlin property "text" holds 2 values for single-valued field ` +
+					"lossyLoadVertex.Text; kept the first and discarded 1",
+				`gremlin property "i32" stored as string does not fit field lossyLoadVertex.I32 ` +
+					"and was skipped in 3 rows; first: cannot convert string to int32",
+			},
+		},
+		{
+			"DifferentStoredTypesAndOneRow",
+			[]map[any]any{
+				{"i32": "a", "i8s": []any{true}},
+				{"i32": true},
+			},
+			[]string{
+				`gremlin property "i32" stored as string does not fit field lossyLoadVertex.I32 ` +
+					"and was skipped: cannot convert string to int32",
+				`gremlin property "i8s" stored as []interface {} does not fit field ` +
+					"lossyLoadVertex.I8s and was skipped: element 0: cannot convert bool to int8",
+				`gremlin property "i32" stored as bool does not fit field lossyLoadVertex.I32 ` +
+					"and was skipped: cannot convert bool to int32",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			logger := &lossyLoadRecordingLogger{}
+			rows, err := driver.FindRowsForLossyLoadTest[lossyLoadVertex](logger, tc.rows)
+			if err != nil {
+				t.Fatalf("find returned error: %v", err)
+			}
+			if len(rows) != len(tc.rows) {
+				t.Errorf("got %d rows, want %d", len(rows), len(tc.rows))
+			}
+			if !slices.Equal(logger.warns, tc.want) {
+				t.Errorf("warnings =\n%q\nwant\n%q", logger.warns, tc.want)
+			}
+		})
 	}
 }
 

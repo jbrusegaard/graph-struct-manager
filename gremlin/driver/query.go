@@ -330,13 +330,29 @@ func (q *Query[T]) Find() ([]T, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query find: %w", err)
 	}
+	return q.unloadResults(queryResults)
+}
 
-	results := make([]T, 0, len(queryResults))
-	for _, result := range queryResults {
+// unloadResults unloads the rows of one Find call and runs the AfterFind
+// hook for each. The narrowing warnings are logged for each row, as before.
+// The skipped values are counted across the rows and logged once for each
+// property, field, stored type and kind of reason, so that a column that
+// does not fit in many rows does not flood the log.
+func (q *Query[T]) unloadResults(rows []*gremlingo.Result) ([]T, error) {
+	typeName := reflect.TypeFor[T]().Name()
+	var skips skipSummary
+	// Deferred, so that the warnings are also logged when a later row fails.
+	defer skips.log(q.db.logger, typeName)
+
+	results := make([]T, 0, len(rows))
+	for _, result := range rows {
 		var v T
-		if unloadErr := q.unloadResult(&v, result); unloadErr != nil {
+		report, unloadErr := unloadGremlinResultReporting(&v, result)
+		if unloadErr != nil {
 			return nil, unloadErr
 		}
+		logRowWarnings(q.db.logger, typeName, report)
+		skips.add(report.skipped)
 		if findHookErr := runAfterFindHook(q.db, &v); findHookErr != nil {
 			return nil, findHookErr
 		}
@@ -652,11 +668,11 @@ func (q *Query[T]) applyPropertyUpdate(
 	return query
 }
 
-// unloadResult unloads result into v and logs a warning for each property
-// that held several values for a single-valued field. Keeping the first value
-// matches Gremlin's own narrowing, but it is silent data loss, so it is
-// surfaced rather than left to be found by noticing a field is unexpectedly
-// blank or stale.
+// unloadResult unloads one row into v for Take and ID, and logs a warning for
+// each property that was narrowed or skipped. Both are data loss: the next
+// Save writes the loaded value back. The warning makes the loss visible
+// rather than left to be found by noticing a field is unexpectedly blank or
+// stale. It does not prevent the loss.
 func (q *Query[T]) unloadResult(v *T, result *gremlingo.Result) error {
 	report, err := unloadGremlinResultReporting(v, result)
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 
 	gremlingo "github.com/apache/tinkerpop/gremlin-go/v3/driver"
 	"github.com/jbrusegaard/graph-struct-manager/gsmtypes"
@@ -142,6 +143,7 @@ func unloadEdgeField(
 	field reflect.Value,
 	stringMap map[string]any,
 	usedKeys map[string]struct{},
+	report *unloadReport,
 ) {
 	value, ok := stringMap[fieldSchema.goName]
 	if !ok {
@@ -150,13 +152,13 @@ func unloadEdgeField(
 	if usedKeys != nil {
 		usedKeys[fieldSchema.goName] = struct{}{}
 	}
-	setEdgeFieldFromValue(field, value)
+	setEdgeFieldFromValue(field, fieldSchema.goName, value, report)
 }
 
 // unloadSchemaFields sets struct fields from the gremlin result map using
 // the cached field plan. Keys consumed by mapped fields are recorded in
 // usedKeys when it is non-nil. The returned report lists the properties
-// whose extra values were discarded to fit a single-valued field.
+// that were narrowed or skipped.
 func unloadSchemaFields(
 	elem reflect.Value,
 	stringMap map[string]any,
@@ -174,7 +176,7 @@ func unloadSchemaFields(
 
 		// gremlinEdge fields are loaded via Preload and keyed by the Go field name.
 		if fieldSchema.isEdge {
-			unloadEdgeField(fieldSchema, field, stringMap, usedKeys)
+			unloadEdgeField(fieldSchema, field, stringMap, usedKeys, &report)
 			continue
 		}
 
@@ -198,8 +200,9 @@ func unloadSchemaFields(
 			}
 			continue
 		}
-		discarded, _ := setFieldFromValue(field, stringMap[selectedKey])
+		discarded, skipErr := setFieldFromValue(field, stringMap[selectedKey])
 		report.recordNarrowed(selectedKey, fieldSchema.goName, discarded)
+		report.recordSkipped(selectedKey, fieldSchema.goName, skipErr)
 	}
 	return report, nil
 }
@@ -309,12 +312,13 @@ func selectGremlinKey(tagName, subTraversalTag string, stringMap map[string]any)
 // setFieldFromValue assigns a gremlin property value to a struct field. The
 // returned count is the number of values that were discarded to fit a
 // multi-valued property into a single-valued field, and is zero in every
-// other case. The returned error is a *notFitError when the value did not
-// fit and was skipped.
+// other case. The returned error is a *notFitError when the value, or some
+// elements of a list value, did not fit and were skipped.
 func setFieldFromValue(field reflect.Value, value any) (int, error) {
 	// Gremlin results are external data: nil, or a typed-nil pointer, carries
 	// no value to assign and is skipped instead of converted. Unconvertible
-	// values are likewise skipped rather than panicked on.
+	// values are likewise skipped rather than panicked on. The caller reports
+	// them, because the next Save writes the zero value back.
 	src := concreteValue(reflect.ValueOf(value))
 	if !src.IsValid() {
 		return 0, nil
@@ -331,7 +335,7 @@ func setFieldFromValue(field reflect.Value, value any) (int, error) {
 
 	converted, discarded, skipErr := convertFieldValue(targetType, src)
 	if !converted.IsValid() {
-		return 0, skipErr
+		return discarded, skipErr
 	}
 	if isPointer {
 		field.Set(allocatePointer(targetType, converted))
@@ -404,13 +408,13 @@ func safeConvertible(from, t reflect.Type) bool {
 // A refused conversion returns a *notFitError.
 func convertValue(src reflect.Value, t reflect.Type) (reflect.Value, error) {
 	if !src.IsValid() {
-		return reflect.Value{}, newNotFitError("no value for %s", t)
+		return reflect.Value{}, newNotFitError(nil, fitNoValue, "no value for %s", t)
 	}
 	if src.Kind() == reflect.Slice && t.Kind() == reflect.Array && src.Len() != t.Len() {
 		// Slice-to-array conversion panics on a length mismatch; leave the
 		// field untouched instead. Covers slice elements as well as fields.
 		return reflect.Value{}, newNotFitError(
-			"%d values do not fit %s", src.Len(), t,
+			src.Type(), fitLength, "%d values do not fit %s", src.Len(), t,
 		)
 	}
 	if t.Kind() == reflect.String && src.Kind() != reflect.Uint8 &&
@@ -420,7 +424,7 @@ func convertValue(src reflect.Value, t reflect.Type) (reflect.Value, error) {
 	}
 	if !safeConvertible(src.Type(), t) {
 		return reflect.Value{}, newNotFitError(
-			"cannot convert %s to %s", src.Type(), t,
+			src.Type(), fitCannotConvert, "cannot convert %s to %s", src.Type(), t,
 		)
 	}
 	return src.Convert(t), nil
@@ -436,7 +440,7 @@ func convertValue(src reflect.Value, t reflect.Type) (reflect.Value, error) {
 //
 // It returns the converted value (invalid when src does not fit t at all), the
 // number of values discarded to fit a single-valued field, and a *notFitError
-// when src does not fit t at all.
+// that describes the values that were skipped.
 func convertFieldValue(t reflect.Type, src reflect.Value) (reflect.Value, int, error) {
 	srcType := src.Type()
 	srcIsSlice := srcType.Kind() == reflect.Slice
@@ -456,7 +460,8 @@ func convertFieldValue(t reflect.Type, src reflect.Value) (reflect.Value, int, e
 	}
 	switch {
 	case srcIsSlice && targetIsSlice:
-		return convertSliceElements(t, src), 0, nil
+		elements, skipErr := convertSliceElements(t, src)
+		return elements, 0, skipErr
 	case targetIsSlice:
 		// Handle case where field is a slice but gremlin result is a single value
 		return wrapSingleValueIntoSlice(t, src)
@@ -484,18 +489,31 @@ func convertElement(elemType reflect.Type, v reflect.Value) (reflect.Value, erro
 // convertSliceElements builds a []t-shaped slice from src converting each
 // element, keeping the zero value for elements that cannot convert and
 // allocating a pointer for elements that convert to a pointer element's base
-// type.
-func convertSliceElements(t reflect.Type, src reflect.Value) reflect.Value {
+// type. A nil element holds no value and is not reported. The other skipped
+// elements are collected into one *notFitError, so that the caller logs one
+// warning for the property.
+func convertSliceElements(t reflect.Type, src reflect.Value) (reflect.Value, error) {
 	slice := reflect.MakeSlice(t, src.Len(), src.Len())
 	elemType := t.Elem()
+	var skipped []string
 	for i := range src.Len() {
-		converted, err := convertElement(elemType, concreteValue(src.Index(i)))
+		elem := concreteValue(src.Index(i))
+		if !elem.IsValid() {
+			continue
+		}
+		converted, err := convertElement(elemType, elem)
 		if err != nil {
+			skipped = append(skipped, fmt.Sprintf("element %d: %v", i, err))
 			continue
 		}
 		slice.Index(i).Set(converted)
 	}
-	return slice
+	if len(skipped) > 0 {
+		return slice, newNotFitError(
+			src.Type(), fitElements, "%s", strings.Join(skipped, "; "),
+		)
+	}
+	return slice, nil
 }
 
 // wrapSingleValueIntoSlice puts a single value into a one-element slice field,
@@ -516,9 +534,16 @@ func wrapSingleValueIntoSlice(t reflect.Type, src reflect.Value) (reflect.Value,
 // first value loses less than dropping the property, which would load the field
 // as its zero value.
 func narrowToFirstValue(t reflect.Type, src reflect.Value) (reflect.Value, int, error) {
-	converted, err := convertValue(concreteValue(src.Index(0)), t)
+	first := concreteValue(src.Index(0))
+	if !first.IsValid() {
+		// A nil first value holds no value, so there is nothing to report.
+		return reflect.Value{}, 0, nil
+	}
+	// The extra values are discarded whether or not the first value fits, so
+	// they are counted in both cases, as before the fit report existed.
+	converted, err := convertValue(first, t)
 	if err != nil {
-		return reflect.Value{}, 0, err
+		return reflect.Value{}, src.Len() - 1, err
 	}
 	return converted, src.Len() - 1, nil
 }
@@ -526,7 +551,9 @@ func narrowToFirstValue(t reflect.Type, src reflect.Value) (reflect.Value, int, 
 // setEdgeFieldFromValue assigns preloaded related vertices into a gremlinEdge
 // tagged field. The gremlin value is a folded list of vertex value maps. For
 // slice fields all related vertices are loaded, otherwise the first one is.
-func setEdgeFieldFromValue(field reflect.Value, value any) {
+// Problems inside a related vertex go into report under the path of fieldName.
+// A value that is not a list is ignored without a report, as before.
+func setEdgeFieldFromValue(field reflect.Value, fieldName string, value any, report *unloadReport) {
 	relatedMaps, ok := value.([]any)
 	if !ok {
 		return
@@ -535,8 +562,10 @@ func setEdgeFieldFromValue(field reflect.Value, value any) {
 	switch fieldType.Kind() { //nolint:exhaustive // only struct-like edge field types are supported
 	case reflect.Slice:
 		slice := reflect.MakeSlice(fieldType, 0, len(relatedMaps))
-		for _, relatedMap := range relatedMaps {
-			related, relatedOk := newStructFromGremlinMap(fieldType.Elem(), relatedMap)
+		for i, relatedMap := range relatedMaps {
+			related, relatedOk := newStructFromGremlinMap(
+				fieldType.Elem(), relatedMap, fmt.Sprintf("%s[%d]", fieldName, i), report,
+			)
 			if !relatedOk {
 				continue
 			}
@@ -547,7 +576,7 @@ func setEdgeFieldFromValue(field reflect.Value, value any) {
 		if len(relatedMaps) == 0 {
 			return
 		}
-		related, relatedOk := newStructFromGremlinMap(fieldType, relatedMaps[0])
+		related, relatedOk := newStructFromGremlinMap(fieldType, relatedMaps[0], fieldName, report)
 		if relatedOk {
 			field.Set(related)
 		}
@@ -555,10 +584,20 @@ func setEdgeFieldFromValue(field reflect.Value, value any) {
 }
 
 // newStructFromGremlinMap builds a value of elemType (a struct or pointer to
-// struct) from a gremlin value map result.
-func newStructFromGremlinMap(elemType reflect.Type, value any) (reflect.Value, bool) {
+// struct) from a gremlin value map result. The narrowed and skipped properties
+// of the related vertex, and its unload error, go into report under path.
+// A related value that is not a map is reported as an unload error.
+// An unload error drops the related vertex but does not fail the parent
+// unload, because a broken related vertex was dropped before this report too.
+func newStructFromGremlinMap(
+	elemType reflect.Type,
+	value any,
+	path string,
+	report *unloadReport,
+) (reflect.Value, bool) {
 	mapValue, ok := value.(map[any]any)
 	if !ok {
+		report.recordRelatedError(path, fmt.Errorf("related vertex is %T, not a map", value))
 		return reflect.Value{}, false
 	}
 	isPointer := elemType.Kind() == reflect.Pointer
@@ -570,11 +609,12 @@ func newStructFromGremlinMap(elemType reflect.Type, value any) (reflect.Value, b
 		return reflect.Value{}, false
 	}
 	structPointer := reflect.New(structType)
-	// Narrowing inside a preloaded vertex is not reported, for the same reason
-	// its errors are not: this path has no way to surface either to the caller.
-	if _, err := unloadGremlinMapIntoStruct(structPointer.Interface(), mapValue); err != nil {
+	related, err := unloadGremlinMapIntoStruct(structPointer.Interface(), mapValue)
+	if err != nil {
+		report.recordRelatedError(path, err)
 		return reflect.Value{}, false
 	}
+	report.addRelated(path, related)
 	if isPointer {
 		return structPointer, true
 	}
