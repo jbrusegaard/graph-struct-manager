@@ -77,6 +77,13 @@ type sliceCardinalityUUIDs struct {
 
 func (v *sliceCardinalityUUIDs) Label() string { return "slice_uuids" }
 
+type sliceCardinalityPtrElems struct {
+	sliceCardinalityBase
+	Tags []*string `gremlin:"tags"`
+}
+
+func (v *sliceCardinalityPtrElems) Label() string { return "slice_ptr_elems" }
+
 // sliceCardinalityLoadVertex is the target of the load test.
 type sliceCardinalityLoadVertex struct {
 	Tags  []string `gremlin:"tags"`
@@ -124,6 +131,8 @@ func TestSliceCardinalityWritePaths(t *testing.T) {
 	uuid2 := uuid.MustParse("00000000-0000-0000-0000-000000000002")
 	uuids := []uuid.UUID{uuid1, uuid2}
 	oneUUID := []uuid.UUID{uuid1}
+	elemA := "a"
+	ptrElems := []*string{&elemA, nil}
 	tests := []struct {
 		name  string
 		mode  driver.DatabaseDriver
@@ -687,6 +696,54 @@ func TestSliceCardinalityWritePaths(t *testing.T) {
 			want: "g.V('v1').hasLabel('slice_uuids').sideEffect(properties('ids').drop())" +
 				".property(set,'ids',00000000-0000-0000-0000-000000000001)",
 		},
+		// Default mode: a pointer element is written by value. A nil element is not written.
+		{
+			name:  "pointer elements",
+			mode:  driver.Gremlin,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityPtrElems{Tags: ptrElems}),
+			want:  "g.addV('slice_ptr_elems').property(list,'tags','a').id()",
+		},
+		{
+			name:  "pointer elements",
+			mode:  driver.Gremlin,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityPtrElems{Tags: ptrElems}),
+			want:  "g.V('v1').hasLabel('slice_ptr_elems').sideEffect(properties('tags').drop()).property(list,'tags','a')",
+		},
+		{
+			name: "pointer elements",
+			mode: driver.Gremlin,
+			op:   "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityPtrElems](
+				map[string]any{"tags": ptrElems},
+			),
+			want: "g.V('v1').hasLabel('slice_ptr_elems').sideEffect(properties('tags').drop()).property(list,'tags','a')",
+		},
+		// Neptune: a pointer element is written by value. A nil element is not written.
+		{
+			name:  "pointer elements",
+			mode:  driver.Neptune,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityPtrElems{Tags: ptrElems}),
+			want:  "g.addV('slice_ptr_elems').property(set,'tags','a').id()",
+		},
+		{
+			name:  "pointer elements",
+			mode:  driver.Neptune,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityPtrElems{Tags: ptrElems}),
+			want:  "g.V('v1').hasLabel('slice_ptr_elems').sideEffect(properties('tags').drop()).property(set,'tags','a')",
+		},
+		{
+			name: "pointer elements",
+			mode: driver.Neptune,
+			op:   "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityPtrElems](
+				map[string]any{"tags": ptrElems},
+			),
+			want: "g.V('v1').hasLabel('slice_ptr_elems').sideEffect(properties('tags').drop()).property(set,'tags','a')",
+		},
 	}
 
 	for _, test := range tests {
@@ -769,8 +826,8 @@ func TestSliceCardinalityLoadsBothShapes(t *testing.T) {
 
 // TestSliceCardinalityWhereMatchesElementIntegration needs a Gremlin server.
 // It opens the driver in the default mode, also when the suite runs as
-// Neptune, because the default-mode Save path had the defect. Where on one
-// element must find the vertex after Create, after Save, and after Updates.
+// Neptune. It checks the stored shape after Create, Save, and Updates, and
+// the query rules in the README "Slice storage" section.
 func TestSliceCardinalityWhereMatchesElementIntegration(t *testing.T) {
 	t.Cleanup(func() { cleanDB(t) })
 	db, err := driver.Open(DbURL, driver.Config{Driver: driver.Gremlin})
@@ -779,37 +836,73 @@ func TestSliceCardinalityWhereMatchesElementIntegration(t *testing.T) {
 	}
 	defer db.Close()
 
-	countWithElement := func(t *testing.T, element string) int {
+	count := func(t *testing.T, query *driver.Query[testVertexForUtils]) int {
 		t.Helper()
-		found, findErr := driver.Model[testVertexForUtils](db).
-			Where("listTest", comparator.EQ, element).
-			Find()
+		found, findErr := query.Find()
 		if findErr != nil {
-			t.Fatalf("find listTest=%q: %v", element, findErr)
+			t.Fatalf("find: %v", findErr)
 		}
 		return len(found)
 	}
+	where := func(op comparator.Comparator, value any) *driver.Query[testVertexForUtils] {
+		return driver.Model[testVertexForUtils](db).Where("listTest", op, value)
+	}
 
-	// loadListTest reads the vertex back into the struct. The order of the
-	// elements is not part of this check, so the result is sorted.
-	loadListTest := func(t *testing.T, id any) []string {
+	// load reads the vertex back into the struct.
+	load := func(t *testing.T, id any) testVertexForUtils {
 		t.Helper()
 		loaded, loadErr := driver.Model[testVertexForUtils](db).ID(id)
 		if loadErr != nil {
 			t.Fatalf("load vertex %v: %v", id, loadErr)
 		}
-		return slices.Sorted(slices.Values(loaded.ListTest))
+		return loaded
+	}
+	// sorted removes the element order from the check.
+	sorted := func(values []string) []string {
+		return slices.Sorted(slices.Values(values))
 	}
 
 	model := &testVertexForUtils{Name: "slice-card", ListTest: []string{"a", "b"}}
 	if err = driver.Create(db, model); err != nil {
 		t.Fatal(err)
 	}
-	if got := countWithElement(t, "a"); got != 1 {
-		t.Errorf("after Create: %d vertices with listTest=a, want 1", got)
-	}
-	if got := loadListTest(t, model.ID); !slices.Equal(got, []string{"a", "b"}) {
+	if got := sorted(load(t, model.ID).ListTest); !slices.Equal(got, []string{"a", "b"}) {
 		t.Errorf("after Create: loaded listTest %v, want [a b]", got)
+	}
+
+	// Query rules for a slice field.
+	if got := count(t, where(comparator.EQ, "a")); got != 1 {
+		t.Errorf("EQ a: %d vertices, want 1", got)
+	}
+	if got := count(t, where(comparator.EQ, []string{"a", "b"})); got != 0 {
+		t.Errorf("EQ [a b]: %d vertices, want 0 (a whole slice does not match)", got)
+	}
+	if got := count(t, where(comparator.IN, []string{"a", "z"})); got != 1 {
+		t.Errorf("IN [a z]: %d vertices, want 1", got)
+	}
+	if got := count(t, where(comparator.NEQ, "a")); got != 1 {
+		t.Errorf("NEQ a: %d vertices, want 1 (element b matches)", got)
+	}
+	if got := count(t, where(comparator.WITHOUT, []string{"a"})); got != 1 {
+		t.Errorf("WITHOUT [a]: %d vertices, want 1 (element b matches)", got)
+	}
+	notA := driver.Model[testVertexForUtils](db).
+		WhereTraversal(gremlingo.T__.Not(gremlingo.T__.Has("listTest", "a")))
+	if got := count(t, notA); got != 0 {
+		t.Errorf("not(has(listTest, a)): %d vertices, want 0", got)
+	}
+	label := driver.GetLabelFromVertexForTest(model)
+	raw, err := db.Label(label).Has("name", "slice-card").Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawMap, ok := raw.GetInterface().(map[any]any)
+	if !ok {
+		t.Fatalf("RawQuery.Next result %T, want a map", raw.GetInterface())
+	}
+	if element, isString := rawMap["listTest"].(string); !isString ||
+		(element != "a" && element != "b") {
+		t.Errorf("RawQuery.Next listTest = %#v, want one element", rawMap["listTest"])
 	}
 
 	// One element checks that the unfold on load still gives a slice.
@@ -817,13 +910,13 @@ func TestSliceCardinalityWhereMatchesElementIntegration(t *testing.T) {
 	if err = driver.Save(db, model); err != nil {
 		t.Fatal(err)
 	}
-	if got := loadListTest(t, model.ID); !slices.Equal(got, []string{"c"}) {
+	if got := load(t, model.ID).ListTest; !slices.Equal(got, []string{"c"}) {
 		t.Errorf("after Save: loaded listTest %v, want [c]", got)
 	}
-	if got := countWithElement(t, "c"); got != 1 {
+	if got := count(t, where(comparator.EQ, "c")); got != 1 {
 		t.Errorf("after Save: %d vertices with listTest=c, want 1", got)
 	}
-	if got := countWithElement(t, "a"); got != 0 {
+	if got := count(t, where(comparator.EQ, "a")); got != 0 {
 		t.Errorf("after Save: %d vertices with stale listTest=a, want 0", got)
 	}
 
@@ -833,7 +926,82 @@ func TestSliceCardinalityWhereMatchesElementIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := countWithElement(t, "e"); got != 1 {
+	if got := count(t, where(comparator.EQ, "e")); got != 1 {
 		t.Errorf("after Updates: %d vertices with listTest=e, want 1", got)
+	}
+
+	// Save writes an empty slice as one empty list: it loads as an empty slice.
+	model.ListTest = []string{}
+	if err = driver.Save(db, model); err != nil {
+		t.Fatal(err)
+	}
+	if got := load(t, model.ID).ListTest; got == nil || len(got) != 0 {
+		t.Errorf("after Save of an empty slice: loaded listTest %#v, want []string{}", got)
+	}
+
+	// Updates with an empty slice removes the property: it loads as nil.
+	err = driver.Model[testVertexForUtils](db).
+		IDs(model.ID).
+		Updates(map[string]any{"listTest": []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := load(t, model.ID).ListTest; got != nil {
+		t.Errorf("after Updates with an empty slice: loaded listTest %#v, want nil", got)
+	}
+}
+
+// TestSliceCardinalityOldShapeIntegration needs a Gremlin server. It writes
+// a slice in the shape of earlier releases (one property that holds the whole
+// list) and checks the README statements about that data.
+func TestSliceCardinalityOldShapeIntegration(t *testing.T) {
+	t.Cleanup(func() { cleanDB(t) })
+	db, err := driver.Open(DbURL, driver.Config{Driver: driver.Gremlin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	label := driver.GetLabelFromVertexForTest(&testVertexForUtils{})
+	id, err := db.G().AddV(label).
+		Property(gremlingo.Cardinality.Single, "name", "old-shape").
+		Property(gremlingo.Cardinality.Single, "listTest", []string{"a", "b"}).
+		Id().
+		Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := driver.Model[testVertexForUtils](db).ID(id.GetInterface())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Sorted(
+		slices.Values(loaded.ListTest),
+	); !slices.Equal(
+		got,
+		[]string{"a", "b"},
+	) {
+		t.Errorf("old shape: loaded listTest %v, want [a b]", got)
+	}
+	countA := func(t *testing.T) int {
+		t.Helper()
+		found, findErr := driver.Model[testVertexForUtils](db).
+			Where("listTest", comparator.EQ, "a").
+			Find()
+		if findErr != nil {
+			t.Fatalf("find: %v", findErr)
+		}
+		return len(found)
+	}
+	if got := countA(t); got != 0 {
+		t.Errorf("old shape: %d vertices with listTest=a, want 0", got)
+	}
+
+	if err = driver.Save(db, &loaded); err != nil {
+		t.Fatal(err)
+	}
+	if got := countA(t); got != 1 {
+		t.Errorf("after Save: %d vertices with listTest=a, want 1", got)
 	}
 }

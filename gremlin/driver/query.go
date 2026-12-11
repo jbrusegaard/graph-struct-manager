@@ -642,8 +642,8 @@ func (q *Query[T]) applyPropertyUpdate(
 		// Drop the existing property in the same traversal so stale slice
 		// elements don't survive the update.
 		query = query.SideEffect(anonymousTraversal.Properties(propertyName).Drop())
-		// An empty slice only drops the property. Save writes an empty
-		// value in the default mode. Stored data stays as before.
+		// An empty slice only drops the property. This differs from Save on
+		// purpose: it keeps the stored shape of earlier releases.
 		if reflect.ValueOf(value).Len() == 0 {
 			return query
 		}

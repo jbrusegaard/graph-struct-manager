@@ -599,22 +599,33 @@ A non-empty slice field on a vertex is stored as one property per element. `Crea
 - `driver.Gremlin`: `property(list, 'tags', 'x').property(list, 'tags', 'y')`
 - `driver.Neptune`: `property(set, 'tags', 'x').property(set, 'tags', 'y')`
 
-Thus `Where("tags", comparator.EQ, "x")` matches a vertex that has `x` in `tags`. `Save` and `Update` drop the old elements first.
+`Save` and `Update` remove the old elements first. A pointer element is stored by value. A nil element is not stored.
 
-Empty and nil slices are stored as before. With `driver.Gremlin`, `Save` stores an empty list and `Updates` drops the property. This fix does not change that difference.
+Empty and nil slices:
 
-A `[]byte` field is binary data: `driver.Gremlin` stores it as one single-cardinality property, and `driver.Neptune` stores one set property per byte.
+- `driver.Gremlin`: `Save` writes an empty or nil slice as one property that holds an empty list. It loads as an empty slice. `Update` with an empty or nil slice removes the property. The field then loads as nil.
+- `driver.Neptune`: an empty or nil slice writes no property.
 
-With `driver.Gremlin`, a slice that has a slice or an array as an element (for example `[]any{[]any{1, 2}}`) is stored as one single-cardinality property with the whole list. One property per element cannot keep the nesting when it loads. A `uuid.UUID` is an array, but it is one value: a slice of UUIDs is stored per element.
+Special values with `driver.Gremlin`:
 
-Queries on per-element slices (not verified on a server):
+- A slice with `uint8` elements (`[]byte`, `json.RawMessage`, other named byte slices) is binary data. It is stored as one single-cardinality property.
+- A slice that has a slice or an array as an element (for example `[]any{[]any{1, 2}}`) is stored as one single-cardinality property. One property per element cannot keep the nesting when it loads.
+- A `uuid.UUID` is an array, but gremlin-go writes it as one value. A slice of UUIDs is stored per element.
 
-- Compare one element: `Where("tags", comparator.EQ, "x")`. `Where("tags", comparator.EQ, []string{"x", "y"})` does not match a vertex that `Create` or `Save` wrote with `driver.Gremlin`.
-- `RawQuery.Next` uses `elementMap`, which returns one value for a multi-valued property. It shows one element of the slice. This was already true for `driver.Neptune` and for data that `Update` wrote.
+`driver.Neptune` stores every slice as a set. Repeated elements are stored once, and the order is not kept. This also applies to a `[]byte`, which is stored per byte. Do not store binary data in a slice field with `driver.Neptune`.
 
-Known limitation: a slice in a field with the declared type `any` is stored per element like any other slice. A one-element slice then loads back as a single value, not as a slice. Use a field with a slice type. This was already true for `driver.Neptune` and for `Update` with `driver.Gremlin`. It is new for `Create` and `Save` with `driver.Gremlin`.
+Queries on a slice field:
 
-In earlier releases, `Save` and `Create` with `driver.Gremlin` stored a slice as one property that holds the whole list. This data still loads. `Where` on one element can fail to match such a vertex. The next `Save` of the vertex, or an `Update` of that field, writes the new shape.
+- Each comparison matches a vertex if one element matches.
+- `comparator.EQ` tests membership: `Where("tags", comparator.EQ, "x")`.
+- `comparator.CONTAINS` is a substring test on each element.
+- `comparator.NEQ` and `comparator.WITHOUT` do not exclude a vertex that holds the value, because another element can match. To exclude it, use `WhereTraversal(gremlingo.T__.Not(gremlingo.T__.Has("tags", "x")))`.
+- `Where` with a whole slice (`Where("tags", comparator.EQ, []string{"x", "y"})`) does not match. Compare one element, or use `comparator.IN` to match any of several values.
+- `RawQuery.Next` returns one element for a slice property. Use `Find` or `Take` to load the whole slice.
+
+Known limitation: a slice in a field with the declared type `any` is stored per element like any other slice. A one-element slice then loads back as a single value, not as a slice. Use a field with a slice type.
+
+Data from earlier releases: `Save` and `Create` with `driver.Gremlin` stored a slice as one property that holds the whole list. This data loads correctly. `Where` on one element does not match it. The next `Save` of the vertex, or an `Update` of that field, writes the per-element shape.
 
 **Example:**
 
@@ -1178,7 +1189,7 @@ func (q *Query[T]) Dedup() *Query[T]
 ```go
 // Remove duplicates
 uniqueUsers := driver.Model[TestVertex](db).
-    Where("tags", comparator.CONTAINS, "developer").
+    Where("tags", comparator.EQ, "developer").
     Dedup()
 
 // Chain with other operations
@@ -1721,7 +1732,7 @@ func advancedQueries(db *driver.GremlinDriver) {
     seniorDevelopers, err := driver.Model[TestVertex](db).
         Where("age", comparator.GTE, 25).
         Where("experience", comparator.GT, 3).
-        Where("tags", comparator.CONTAINS, "senior").
+        Where("tags", comparator.EQ, "senior").
         OrderBy("experience", driver.Desc).
         Find()
 
@@ -1745,11 +1756,11 @@ func advancedQueries(db *driver.GremlinDriver) {
 
     // Count and statistics
     totalDevelopers, err := driver.Model[TestVertex](db).
-        Where("tags", comparator.CONTAINS, "developer").
+        Where("tags", comparator.EQ, "developer").
         Count()
 
     juniorCount, err := driver.Model[TestVertex](db).
-        Where("tags", comparator.CONTAINS, "junior").
+        Where("tags", comparator.EQ, "junior").
         Count()
 
     fmt.Printf("Total developers: %d, Junior: %d\n", totalDevelopers, juniorCount)

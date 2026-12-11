@@ -151,14 +151,25 @@ func appendVertexProperty(
 		elementCardinality = gremlingo.Cardinality.Set
 	}
 	for i := range rv.Len() {
-		query = query.Property(elementCardinality, key, rv.Index(i).Interface())
+		elem := rv.Index(i)
+		// gremlin-go cannot write a pointer, so write the value behind it.
+		// A nil element has no value and is not written.
+		if elem.Kind() == reflect.Pointer {
+			if elem.IsNil() {
+				continue
+			}
+			elem = elem.Elem()
+		}
+		query = query.Property(elementCardinality, key, elem.Interface())
 	}
 	return query
 }
 
 // writesPerElement reports whether rv is written as one property per element.
-// Neptune: every slice. Default mode: a non-empty slice, with two exceptions.
-//   - A []byte is binary data and stays one value.
+// Neptune: every slice. An empty slice writes no property.
+// Default mode: a non-empty slice, with two exceptions.
+//   - A slice with uint8 elements is binary data and stays one value. This
+//     includes []byte and named types such as json.RawMessage.
 //   - A slice of lists stays one value. Find unfolds a property that has one
 //     value, so one nested list would load without the outer list.
 func writesPerElement(dbDriver DatabaseDriver, rv reflect.Value) bool {
