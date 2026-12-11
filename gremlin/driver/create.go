@@ -118,8 +118,8 @@ func createVertex[T any](db *GremlinDriver, value *T) error {
 	return runAfterCreateHook(db, value)
 }
 
-// handlePropertyUpdate appends the Property steps for every value of a vertex
-// property map. The keys are sorted, so the traversal is the same for each call.
+// handlePropertyUpdate appends the Property steps for a vertex property map.
+// The keys are sorted, so the traversal is the same for each call.
 func handlePropertyUpdate(
 	db *GremlinDriver, properties map[string]any, query *gremlingo.GraphTraversal,
 ) *gremlingo.GraphTraversal {
@@ -134,28 +134,10 @@ func handlePropertyUpdate(
 	return query
 }
 
-// appendVertexProperty appends the Property steps that write one value to a
-// vertex property. Save, Create, and Query.Updates all use this function, so
-// that the stored shape of a value does not depend on the API that wrote it.
-//
-// A non-empty slice is written as one property per element. Thus
-// Where(key, EQ, x) matches a vertex when one element is equal to x. The
-// cardinality is list, or set for Neptune.
-//
-// In the default mode, an empty or nil slice is written as one
-// single-cardinality property, as before. A change there would change stored
-// data for existing users. Neptune writes no property for an empty slice, as
-// before.
-//
-// A byte slice is binary data, not a set of items. In the default mode it is
-// written as one single-cardinality property, as Save did before. One property
-// per byte would cost one vertex property for each byte. For Neptune, each
-// byte is written with set cardinality, as before.
-//
-// In the default mode, a slice that has a slice or an array as an element is
-// written as one single-cardinality property, as before. Find unfolds a
-// property that has one value, so a per-element write of one nested list would
-// load back without the outer list.
+// appendVertexProperty appends the Property steps for one vertex property.
+// Create, Save and Updates all use it, so each API stores the same shape.
+// A slice is written as one property per element (see writesPerElement).
+// All other values are written as one single-cardinality property.
 func appendVertexProperty(
 	dbDriver DatabaseDriver, query *gremlingo.GraphTraversal, key string, value any,
 ) *gremlingo.GraphTraversal {
@@ -174,8 +156,11 @@ func appendVertexProperty(
 	return query
 }
 
-// writesPerElement reports whether appendVertexProperty writes rv as one
-// property per element.
+// writesPerElement reports whether rv is written as one property per element.
+// Neptune: every slice. Default mode: a non-empty slice, with two exceptions.
+//   - A []byte is binary data and stays one value.
+//   - A slice of lists stays one value. Find unfolds a property that has one
+//     value, so one nested list would load without the outer list.
 func writesPerElement(dbDriver DatabaseDriver, rv reflect.Value) bool {
 	if rv.Kind() != reflect.Slice {
 		return false
@@ -186,11 +171,8 @@ func writesPerElement(dbDriver DatabaseDriver, rv reflect.Value) bool {
 	return rv.Len() > 0 && rv.Type().Elem().Kind() != reflect.Uint8 && !hasListElement(rv)
 }
 
-// hasListElement reports whether an element of the slice rv is a slice or an
-// array. Interface elements are unwrapped first, so []any{[]any{1, 2}} counts.
-// A uuid.UUID is a [16]byte, but gremlin-go writes it as one UUID value, not
-// as a list. It is the only array or slice type that gremlin-go writes as a
-// scalar, so a []uuid.UUID is still written per element.
+// hasListElement reports whether an element of rv is a slice or an array.
+// A uuid.UUID does not count: gremlin-go writes it as one value.
 func hasListElement(rv reflect.Value) bool {
 	for i := range rv.Len() {
 		elem := rv.Index(i)

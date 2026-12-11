@@ -445,10 +445,8 @@ func (q *Query[T]) ID(id any) (T, error) {
 }
 
 // Update updates a property of the struct
-// NOTE: Non-empty slices are written as one property per element, with
-// Cardinality.List (Cardinality.Set for Neptune), the same as Save. An empty
-// slice drops the property. In the default mode, a []byte or a slice of
-// lists is one single value
+// NOTE: A slice is written the same as Save writes it (see README, "Slice
+// storage"). An empty slice drops the property.
 // NOTE: Maps will be updated as Cardinality.Set with keys as the value of the property
 func (q *Query[T]) Update(propertyName string, value any) error {
 	return q.Updates(map[string]any{propertyName: value})
@@ -458,10 +456,8 @@ func (q *Query[T]) Update(propertyName string, value any) error {
 // vertices in a single traversal. Only the supplied properties are written;
 // every other property on the vertex is left untouched. Map keys must match
 // the gremlin struct tags on T.
-// NOTE: Non-empty slices are written as one property per element, with
-// Cardinality.List (Cardinality.Set for Neptune), the same as Save. An empty
-// slice drops the property. In the default mode, a []byte or a slice of
-// lists is one single value
+// NOTE: A slice is written the same as Save writes it (see README, "Slice
+// storage"). An empty slice drops the property.
 // NOTE: values implementing gsmtypes.SerializerType are serialized before
 // being written
 // NOTE: the model's last-modified property (last_modified by default) is
@@ -605,9 +601,8 @@ func (q *Query[T]) stampLastModified(
 // applyPropertyUpdate appends the Property steps for a single property to the
 // traversal. Multi-valued (slice) properties are dropped first so stale
 // elements don't survive the update.
-// The Property steps come from appendVertexProperty, which the save path also
-// uses. Thus Save and Updates store a non-empty slice in the same shape: one
-// property per element, with list cardinality (set for Neptune).
+// appendVertexProperty writes the value, so Save and Updates store the same
+// shape.
 // Pointer values carry the value behind the pointer, matching the save path
 // (structToMap dereferences pointer fields the same way): otherwise a
 // *[]string value would be written as one single-cardinality property holding
@@ -647,9 +642,8 @@ func (q *Query[T]) applyPropertyUpdate(
 		// Drop the existing property in the same traversal so stale slice
 		// elements don't survive the update.
 		query = query.SideEffect(anonymousTraversal.Properties(propertyName).Drop())
-		// An empty slice only drops the old property, as before. In the
-		// default mode, Save writes an empty slice as one value. The two
-		// paths keep this difference, so that stored data does not change.
+		// An empty slice only drops the property. Save writes an empty
+		// value in the default mode. Stored data stays as before.
 		if reflect.ValueOf(value).Len() == 0 {
 			return query
 		}
