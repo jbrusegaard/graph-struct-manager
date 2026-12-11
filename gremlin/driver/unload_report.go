@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
+	"unicode/utf8"
 
 	"github.com/jbrusegaard/graph-struct-manager/gsmtypes"
 	appLogger "github.com/jbrusegaard/graph-struct-manager/log"
@@ -137,6 +139,54 @@ func storedTypeName(stored reflect.Type) string {
 	default:
 		return stored.String()
 	}
+}
+
+// maxValueRunes limits the stored value in a warning, so that a long string
+// cannot flood the log.
+const maxValueRunes = 64
+
+// storedDescription names a stored value for a "cannot convert" reason, for
+// example `string "abc"` or `bool true`. Like database/sql and strconv, the
+// reason shows the value that failed. A value of another kind, for example
+// a map, a struct or a list, gives its type only. The text is built only
+// when a value is rejected, so a value that loads pays nothing for it.
+func storedDescription(src reflect.Value) string {
+	switch {
+	case src.Kind() == reflect.String:
+		text, cut := truncateRunes(src.String())
+		quoted := strconv.Quote(text)
+		if cut {
+			// The mark is outside the quotes, so it is not read as part of
+			// the value.
+			quoted += "..."
+		}
+		return src.Type().String() + " " + quoted
+	case src.Kind() == reflect.Bool || src.CanInt() || src.CanUint() ||
+		src.CanFloat() || src.CanComplex():
+		text, cut := truncateRunes(fmt.Sprint(src.Interface()))
+		if cut {
+			text += "..."
+		}
+		return src.Type().String() + " " + text
+	default:
+		return src.Type().String()
+	}
+}
+
+// truncateRunes cuts text to maxValueRunes runes. The second result is true
+// when text was cut.
+func truncateRunes(text string) (string, bool) {
+	if utf8.RuneCountInString(text) <= maxValueRunes {
+		return text, false
+	}
+	runes := 0
+	for index := range text {
+		if runes == maxValueRunes {
+			return text[:index], true
+		}
+		runes++
+	}
+	return text, false
 }
 
 // elementLabel names the loaded vertex or edge for a warning, for example

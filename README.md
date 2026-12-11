@@ -148,10 +148,12 @@ The driver loads each stored property into its struct field. Sometimes a stored 
 - It loads the other fields of the struct. It does not return an error.
 - It logs a warning. The warning names the model, the field, the property, the stored type and the vertex or edge ID.
 
+The warning also shows the stored value, shortened to 64 characters. If stored values must not reach your logs, set the log level or the logger to agree with this.
+
 `Take` and `ID` log one warning for each skipped property:
 
 ```
-gremlin property "count" stored as string does not fit field Item.Count of vertex 7 and was skipped: cannot convert string to int; the field keeps its zero value and a later Save writes it back; change the field type, or use a pointer or omitempty field
+gremlin property "count" stored as string does not fit field Item.Count of vertex 7 and was skipped: cannot convert string "abc" to int; the field keeps its zero value and a later Save writes it back; change the field type, or use a pointer or omitempty field
 ```
 
 `Find` logs one warning for each property and reason. The warning gives the number of rows and the ID of the first affected vertex or edge.

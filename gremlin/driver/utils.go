@@ -428,7 +428,7 @@ func convertValue(src reflect.Value, t reflect.Type) (reflect.Value, error) {
 	}
 	if !safeConvertible(src.Type(), t) {
 		return reflect.Value{}, newNotFitError(
-			src.Type(), fitCannotConvert, "cannot convert %s to %s", src.Type(), t,
+			src.Type(), fitCannotConvert, "cannot convert %s to %s", storedDescription(src), t,
 		)
 	}
 	return src.Convert(t), nil

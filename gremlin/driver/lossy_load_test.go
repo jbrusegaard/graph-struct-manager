@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -59,11 +60,41 @@ func TestLossyLoadNumericFit(t *testing.T) {
 		// Confirmed cases from the bug report.
 		{
 			"StringIntoInt32", "i32", "I32", "42", int32(0),
-			&skip{"string", "cannot convert string to int32"},
+			&skip{"string", "cannot convert string \"42\" to int32"},
 		},
 		{
 			"StringIntoBool", "flag", "Flag", "yes", false,
-			&skip{"string", "cannot convert string to bool"},
+			&skip{"string", "cannot convert string \"yes\" to bool"},
+		},
+
+		// The reason shows the stored value, shortened to 64 runes.
+		{
+			"BoolIntoInt32", "i32", "I32", true, int32(0),
+			&skip{"bool", "cannot convert bool true to int32"},
+		},
+		{
+			"LongStringIsShortened", "i32", "I32", strings.Repeat("é", 70), int32(0),
+			&skip{
+				"string",
+				`cannot convert string "` + strings.Repeat("é", 64) + `"... to int32`,
+			},
+		},
+		{
+			"StringOf64RunesIsNotShortened", "i32", "I32", strings.Repeat("é", 64), int32(0),
+			&skip{
+				"string",
+				`cannot convert string "` + strings.Repeat("é", 64) + `" to int32`,
+			},
+		},
+		{
+			"QuoteInString", "i32", "I32", `a"b`, int32(0),
+			&skip{"string", `cannot convert string "a\"b" to int32`},
+		},
+		{
+			"MapShowsTypeOnly", "i32", "I32",
+			map[string]any{"k": 1},
+			int32(0),
+			&skip{"map[string]interface {}", "cannot convert map[string]interface {} to int32"},
 		},
 
 		// Lossless conversions still load.
@@ -79,7 +110,7 @@ func TestLossyLoadNumericFit(t *testing.T) {
 			[]int8{1, 0, 0, 0, -128},
 			&skip{
 				"list",
-				"element 1: cannot convert bool to int8; element 2: cannot convert string to int8",
+				"element 1: cannot convert bool true to int8; element 2: cannot convert string \"x\" to int8",
 			},
 		},
 		{"SliceElementsFit", "i8s", "I8s", []any{int64(1), int32(-2)}, []int8{1, -2}, nil},
@@ -231,13 +262,13 @@ func TestLossyLoadPreloadedVertices(t *testing.T) {
 			Property:   "age",
 			Field:      "Best.Age",
 			StoredType: "string",
-			Reason:     "cannot convert string to int8",
+			Reason:     "cannot convert string \"old\" to int8",
 		},
 		{
 			Property:   "age",
 			Field:      "Friends[2].Age",
 			StoredType: "bool",
-			Reason:     "cannot convert bool to int8",
+			Reason:     "cannot convert bool true to int8",
 		},
 	}
 	if !slices.Equal(report.Skipped, wantSkipped) {
@@ -299,7 +330,7 @@ func TestLossyLoadWarningsReachLogger(t *testing.T) {
 			`Friends[0]: deserialize property "broken" into field Broken: ` +
 			"deserialize into driver_test.lossyLoadFailingValue: bad stored value",
 		`gremlin property "age" stored as string does not fit field lossyLoadOwner.Best.Age ` +
-			"and was skipped: cannot convert string to int8" + lossyLoadWritesBack,
+			"and was skipped: cannot convert string \"old\" to int8" + lossyLoadWritesBack,
 	}
 	if !slices.Equal(logger.warns, want) {
 		t.Errorf("warnings =\n%q\nwant\n%q", logger.warns, want)
@@ -321,8 +352,8 @@ func TestLossyLoadOneWarningPerSliceProperty(t *testing.T) {
 	}
 	want := []string{
 		`gremlin property "i8s" stored as list does not fit field lossyLoadVertex.I8s ` +
-			"and was skipped: element 0: cannot convert string to int8; " +
-			"element 2: cannot convert bool to int8" + lossyLoadElementsWriteBack,
+			"and was skipped: element 0: cannot convert string \"x\" to int8; " +
+			"element 2: cannot convert bool true to int8" + lossyLoadElementsWriteBack,
 	}
 	if !slices.Equal(logger.warns, want) {
 		t.Errorf("warnings =\n%q\nwant\n%q", logger.warns, want)
@@ -339,7 +370,7 @@ func TestLossyLoadNarrowedFirstValueDoesNotFit(t *testing.T) {
 		stored     []any
 		wantReason string
 	}{
-		{"StringFirst", []any{"x", int64(1)}, "cannot convert string to int8"},
+		{"StringFirst", []any{"x", int64(1)}, "cannot convert string \"x\" to int8"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -460,7 +491,21 @@ func TestLossyLoadFindAggregatesSkips(t *testing.T) {
 				`gremlin property "text" holds 2 values for single-valued field ` +
 					"lossyLoadVertex.Text; kept the first and discarded 1",
 				`gremlin property "i32" stored as string does not fit field lossyLoadVertex.I32 ` +
-					"and was skipped in 3 rows; first: cannot convert string to int32" +
+					"and was skipped in 3 rows; first: cannot convert string \"a\" to int32" +
+					lossyLoadWritesBack,
+			},
+		},
+		{
+			// The stored value is not part of the key, so different values in
+			// one column give one warning that shows the first value.
+			"DifferentValuesInOneColumn",
+			[]map[any]any{
+				{"i32": "first"},
+				{"i32": "second"},
+			},
+			[]string{
+				`gremlin property "i32" stored as string does not fit field lossyLoadVertex.I32 ` +
+					`and was skipped in 2 rows; first: cannot convert string "first" to int32` +
 					lossyLoadWritesBack,
 			},
 		},
@@ -472,12 +517,12 @@ func TestLossyLoadFindAggregatesSkips(t *testing.T) {
 			},
 			[]string{
 				`gremlin property "i32" stored as string does not fit field lossyLoadVertex.I32 ` +
-					"and was skipped: cannot convert string to int32" + lossyLoadWritesBack,
+					"and was skipped: cannot convert string \"a\" to int32" + lossyLoadWritesBack,
 				`gremlin property "i8s" stored as list does not fit field ` +
-					"lossyLoadVertex.I8s and was skipped: element 0: cannot convert bool to int8" +
+					"lossyLoadVertex.I8s and was skipped: element 0: cannot convert bool true to int8" +
 					lossyLoadElementsWriteBack,
 				`gremlin property "i32" stored as bool does not fit field lossyLoadVertex.I32 ` +
-					"and was skipped: cannot convert bool to int32" + lossyLoadWritesBack,
+					"and was skipped: cannot convert bool true to int32" + lossyLoadWritesBack,
 			},
 		},
 	}
@@ -518,7 +563,7 @@ func TestLossyLoadFindNamesElement(t *testing.T) {
 			[]string{
 				`gremlin property "count" stored as string does not fit field ` +
 					"lossyLoadIDVertex.Count and was skipped in 2 rows; " +
-					"first: vertex 7: cannot convert string to int32" + lossyLoadWritesBack,
+					"first: vertex 7: cannot convert string \"abc\" to int32" + lossyLoadWritesBack,
 			},
 		},
 		{
@@ -532,7 +577,7 @@ func TestLossyLoadFindNamesElement(t *testing.T) {
 					"load related vertex into field Best: related vertex is string, not a map",
 				`gremlin property "count" stored as string does not fit field ` +
 					"lossyLoadIDVertex.Count of vertex 9 and was skipped: " +
-					"cannot convert string to int32" + lossyLoadWritesBack,
+					"cannot convert string \"abc\" to int32" + lossyLoadWritesBack,
 			},
 		},
 	}
@@ -598,7 +643,7 @@ func TestLossyLoadWarningTextTakeAndID(t *testing.T) {
 			vertex(map[any]any{"id": int64(7), "count": "abc"}),
 			`gremlin property "count" stored as string does not fit field ` +
 				"lossyLoadIDVertex.Count of vertex 7 and was skipped: " +
-				"cannot convert string to int32" + lossyLoadWritesBack,
+				"cannot convert string \"abc\" to int32" + lossyLoadWritesBack,
 		},
 		{
 			"EdgeID",
@@ -610,35 +655,35 @@ func TestLossyLoadWarningTextTakeAndID(t *testing.T) {
 			},
 			`gremlin property "weight" stored as string does not fit field ` +
 				"lossyLoadIDEdge.Weight of edge e-9 and was skipped: " +
-				"cannot convert string to int32" + lossyLoadWritesBack,
+				"cannot convert string \"heavy\" to int32" + lossyLoadWritesBack,
 		},
 		{
 			"NoID",
 			vertex(map[any]any{"count": "abc"}),
 			`gremlin property "count" stored as string does not fit field ` +
 				"lossyLoadIDVertex.Count and was skipped: " +
-				"cannot convert string to int32" + lossyLoadWritesBack,
+				"cannot convert string \"abc\" to int32" + lossyLoadWritesBack,
 		},
 		{
 			"PointerField",
 			vertex(map[any]any{"id": int64(7), "ptr": "abc"}),
 			`gremlin property "ptr" stored as string does not fit field ` +
 				"lossyLoadIDVertex.Ptr of vertex 7 and was skipped: " +
-				"cannot convert string to int32" + lossyLoadLeftOut,
+				"cannot convert string \"abc\" to int32" + lossyLoadLeftOut,
 		},
 		{
 			"OmitemptyField",
 			vertex(map[any]any{"id": int64(7), "opt": "abc"}),
 			`gremlin property "opt" stored as string does not fit field ` +
 				"lossyLoadIDVertex.Opt of vertex 7 and was skipped: " +
-				"cannot convert string to int32" + lossyLoadLeftOut,
+				"cannot convert string \"abc\" to int32" + lossyLoadLeftOut,
 		},
 		{
 			"ListElement",
 			vertex(map[any]any{"id": int64(7), "tags": []any{int64(1), "x"}}),
 			`gremlin property "tags" stored as list does not fit field ` +
 				"lossyLoadIDVertex.Tags of vertex 7 and was skipped: " +
-				"element 1: cannot convert string to int32" + lossyLoadElementsWriteBack,
+				"element 1: cannot convert string \"x\" to int32" + lossyLoadElementsWriteBack,
 		},
 		{
 			"RelatedVertex",
