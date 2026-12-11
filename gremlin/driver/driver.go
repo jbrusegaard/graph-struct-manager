@@ -153,7 +153,7 @@ func Model[T any](driver *GremlinDriver) *Query[T] {
 func Edge[E any](driver *GremlinDriver) *Query[E] {
 	q := NewQuery[E](driver)
 	if !q.isEdgeQuery {
-		q.err = errors.New("edge: type does not implement EdgeType")
+		q.setErr(errors.New("edge: type does not implement EdgeType"))
 	}
 	return q
 }

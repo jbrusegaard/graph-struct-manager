@@ -49,10 +49,122 @@ type Query[T any] struct {
 }
 
 type QueryCondition struct {
-	field     string
-	operator  comparator.Comparator
-	value     any
+	field string
+	// predicate is the second argument of the has step. Where computes it
+	// with conditionPredicate, so an unsupported operator never gets here.
+	predicate any
+	// idLookup is true for an equality condition on "id". Such a condition
+	// uses hasId, because "id" is not a property.
+	idLookup  bool
 	traversal *gremlingo.GraphTraversal
+}
+
+var (
+	errUnsupportedOperator = errors.New("unsupported operator")
+	errContainsNotString   = errors.New("value must be a string")
+	errNilTraversal        = errors.New("traversal is nil")
+	errNilPointerValue     = errors.New("value must not be a nil pointer")
+)
+
+// containsText returns the text for a CONTAINS condition. It accepts a string,
+// a named string type, and a non-nil pointer to one of these.
+func containsText(value any) (string, error) {
+	rv := reflect.ValueOf(value)
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return "", fmt.Errorf("%w, got a nil %T", errContainsNotString, value)
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+		// A common mistake is CONTAINS to find an element of a slice field.
+		// GSM stores a slice field as a multi-valued property. A has step
+		// with EQ matches the element if one of the values is equal.
+		return "", fmt.Errorf(
+			"%w, got %T; to match an element of a slice field, use comparator.EQ",
+			errContainsNotString, value,
+		)
+	}
+	if rv.Kind() != reflect.String {
+		return "", fmt.Errorf("%w, got %T", errContainsNotString, value)
+	}
+	return rv.String(), nil
+}
+
+// setErr records a builder error. It keeps the first error, because the first
+// error identifies the call that broke the query. A later error is often only
+// a result of the first one.
+func (q *Query[T]) setErr(err error) {
+	if q.err == nil {
+		q.err = err
+	}
+}
+
+// conditionPredicate is the only place that knows the operators that Where
+// supports. Where calls it before it stores a condition. If Where kept an
+// unsupported condition, the build step would have to drop it. The query
+// would then match more elements than the caller asked for.
+// The results are the predicate for the has step, and a flag that is true
+// for the EQ operator and its alias.
+func conditionPredicate(operator comparator.Comparator, value any) (any, bool, error) {
+	switch operator {
+	case comparator.EQ, "eq":
+		return value, true, nil
+	case comparator.NEQ, "neq":
+		return gremlingo.P.Neq(value), false, nil
+	case comparator.GT, "gt":
+		return gremlingo.P.Gt(value), false, nil
+	case comparator.GTE, "gte":
+		return gremlingo.P.Gte(value), false, nil
+	case comparator.LT, "lt":
+		return gremlingo.P.Lt(value), false, nil
+	case comparator.LTE, "lte":
+		return gremlingo.P.Lte(value), false, nil
+	case comparator.CONTAINS:
+		text, err := containsText(value)
+		if err != nil {
+			return nil, false, err
+		}
+		return gremlingo.TextP.Containing(text), false, nil
+	case comparator.IN, comparator.WITHOUT:
+		values, err := conditionValues(value)
+		if err != nil {
+			return nil, false, err
+		}
+		if operator == comparator.WITHOUT {
+			return gremlingo.P.Without(values), false, nil
+		}
+		return gremlingo.P.Within(values), false, nil
+	default:
+		return nil, false, errUnsupportedOperator
+	}
+}
+
+// conditionValues converts a slice value to []any for P.Within and
+// P.Without. A value that is not a slice becomes a list with one item.
+// A non-nil pointer is followed, the same as in containsText, because
+// gremlin-go cannot serialize a pointer. A nil pointer is an error.
+func conditionValues(value any) ([]any, error) {
+	var sliceValue []any
+	rv := reflect.ValueOf(value)
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return nil, fmt.Errorf("%w, got a nil %T", errNilPointerValue, value)
+		}
+		rv = rv.Elem()
+	}
+	switch {
+	case rv.Kind() == reflect.Slice:
+		for i := range rv.Len() {
+			sliceValue = append(sliceValue, rv.Index(i).Interface())
+		}
+	case rv.IsValid():
+		sliceValue = append(sliceValue, rv.Interface())
+	default:
+		// An untyped nil stays a list with one nil item, as before.
+		sliceValue = append(sliceValue, value)
+	}
+	return sliceValue, nil
 }
 
 type OrderCondition struct {
@@ -108,17 +220,29 @@ func (q *Query[T]) AddSubTraversal(
 // Where adds a condition to the query.
 // Values implementing gsmtypes.SerializerType are serialized first so
 // conditions match the stored representation of custom-serialized properties.
+// An unsupported operator, or a CONTAINS value that is not a string after
+// serialization, sets the query error. The terminal methods then return that
+// error and do not run a traversal.
 func (q *Query[T]) Where(field string, operator comparator.Comparator, value any) *Query[T] {
+	// The query already has an error, so do not do more work.
+	if q.err != nil {
+		return q
+	}
 	serialized, _, err := maybeSerializeValue(value)
 	if err != nil {
-		q.err = fmt.Errorf("where %s: serialize value: %w", field, err)
+		q.setErr(fmt.Errorf("where %s: serialize value: %w", field, err))
+		return q
+	}
+	predicate, isEquality, err := conditionPredicate(operator, serialized)
+	if err != nil {
+		q.setErr(fmt.Errorf("where %s: operator %q: %w", field, operator, err))
 		return q
 	}
 
 	queryCondition := QueryCondition{
-		field:    field,
-		operator: operator,
-		value:    serialized,
+		field:     field,
+		predicate: predicate,
+		idLookup:  isEquality && field == "id",
 	}
 
 	q.conditions = append(
@@ -127,8 +251,14 @@ func (q *Query[T]) Where(field string, operator comparator.Comparator, value any
 	return q
 }
 
-// WhereTraversal adds a custom Gremlin traversal condition
+// WhereTraversal adds a custom Gremlin traversal condition.
+// A nil traversal sets the query error. If the query ignored the nil filter,
+// it would match more elements than the caller asked for.
 func (q *Query[T]) WhereTraversal(traversal *gremlingo.GraphTraversal) *Query[T] {
+	if traversal == nil {
+		q.setErr(fmt.Errorf("where traversal: %w", errNilTraversal))
+		return q
+	}
 	queryCondition := QueryCondition{
 		traversal: traversal,
 	}
@@ -186,12 +316,16 @@ func (q *Query[T]) Dedup() *Query[T] {
 
 // PreQuery sets a traversal to run before applying query conditions.
 // When set, it replaces the default V() start for the query.
+// A nil traversal sets the query error. For example, BuildQuery returns nil
+// for an invalid query. If PreQuery ignored the nil start, the query would
+// start at all elements and match more than the caller asked for.
 func (q *Query[T]) PreQuery(traversal *gremlingo.GraphTraversal) *Query[T] {
 	if traversal == nil {
+		q.setErr(fmt.Errorf("prequery: %w", errNilTraversal))
 		return q
 	}
 	if q.fromVertexID != nil || q.toVertexID != nil {
-		q.err = errors.New("prequery: cannot be combined with From/To")
+		q.setErr(errors.New("prequery: cannot be combined with From/To"))
 		return q
 	}
 	q.preTraversal = traversal
@@ -231,16 +365,16 @@ func (q *Query[T]) To(vertex any) *Query[T] {
 // setEndpoint validates and stores a From/To endpoint constraint.
 func (q *Query[T]) setEndpoint(vertex any, target *any, step string) *Query[T] {
 	if !q.isEdgeQuery {
-		q.err = fmt.Errorf("%s: only supported on edge queries", strings.ToLower(step))
+		q.setErr(fmt.Errorf("%s: only supported on edge queries", strings.ToLower(step)))
 		return q
 	}
 	if q.preTraversal != nil {
-		q.err = fmt.Errorf("%s: cannot be combined with PreQuery", strings.ToLower(step))
+		q.setErr(fmt.Errorf("%s: cannot be combined with PreQuery", strings.ToLower(step)))
 		return q
 	}
 	id, err := resolveEndpointID(vertex)
 	if err != nil {
-		q.err = fmt.Errorf("%s vertex: %w", strings.ToLower(step), err)
+		q.setErr(fmt.Errorf("%s vertex: %w", strings.ToLower(step), err))
 		return q
 	}
 	*target = id
@@ -315,8 +449,8 @@ func (q *Query[T]) OrderBy(field string, order GremlinOrder) *Query[T] {
 
 // Find executes the query and returns all matching results
 func (q *Query[T]) Find() ([]T, error) {
-	if q.err != nil {
-		return nil, q.err
+	if err := q.Err(); err != nil {
+		return nil, err
 	}
 	query := q.buildBaseQuery()
 	if len(q.selectedFields) > 0 {
@@ -350,8 +484,8 @@ func (q *Query[T]) Find() ([]T, error) {
 // Take executes the query and returns the first result
 func (q *Query[T]) Take() (T, error) {
 	var v T
-	if q.err != nil {
-		return v, q.err
+	if err := q.Err(); err != nil {
+		return v, err
 	}
 	query := q.buildBaseQuery()
 	if len(q.selectedFields) > 0 {
@@ -383,8 +517,8 @@ func (q *Query[T]) Take() (T, error) {
 
 // Count returns the number of matching results
 func (q *Query[T]) Count() (int, error) {
-	if q.err != nil {
-		return 0, q.err
+	if err := q.Err(); err != nil {
+		return 0, err
 	}
 	query := q.BuildQuery().Count()
 	q.db.logTraversal(query)
@@ -404,8 +538,8 @@ func (q *Query[T]) Count() (int, error) {
 
 // Delete deletes all matching results
 func (q *Query[T]) Delete() error {
-	if q.err != nil {
-		return q.err
+	if err := q.Err(); err != nil {
+		return err
 	}
 	query := q.BuildQuery().Drop()
 	q.db.logTraversal(query)
@@ -417,8 +551,8 @@ func (q *Query[T]) Delete() error {
 // than using where
 func (q *Query[T]) ID(id any) (T, error) {
 	var v T
-	if q.err != nil {
-		return v, q.err
+	if err := q.Err(); err != nil {
+		return v, err
 	}
 	query := q.startTraversal(id)
 	if len(q.labels) > 0 {
@@ -462,8 +596,8 @@ func (q *Query[T]) Update(propertyName string, value any) error {
 // refreshed as part of the update; models can rename or disable this via
 // gsmtypes.LastModifiedPropertyType
 func (q *Query[T]) Updates(properties map[string]any) error {
-	if q.err != nil {
-		return q.err
+	if err := q.Err(); err != nil {
+		return err
 	}
 	if len(properties) == 0 {
 		return nil
@@ -535,8 +669,8 @@ func (q *Query[T]) RemoveProperty(propertyName string) error {
 // refreshed as part of the removal; models can rename or disable this via
 // gsmtypes.LastModifiedPropertyType
 func (q *Query[T]) RemoveProperties(propertyNames ...string) error {
-	if q.err != nil {
-		return q.err
+	if err := q.Err(); err != nil {
+		return err
 	}
 	if len(propertyNames) == 0 {
 		return nil
@@ -676,8 +810,25 @@ func (q *Query[T]) logNarrowedProperties(narrowed []NarrowedProperty) {
 	}
 }
 
-// BuildQuery constructs the Gremlin traversal from the query conditions
+// Err returns the query error, or nil when the query is valid. Where and the
+// other builder methods set this error. Call Err before BuildQuery when you
+// run the traversal yourself. The terminal methods check Err for you.
+func (q *Query[T]) Err() error {
+	return q.err
+}
+
+// BuildQuery constructs the Gremlin traversal from the query conditions.
+// BuildQuery returns nil if Err() is not nil. Check Err() first.
 func (q *Query[T]) BuildQuery() *gremlingo.GraphTraversal {
+	// A builder call that fails adds no condition to the query. If BuildQuery
+	// built the traversal anyway, the traversal would not have that filter.
+	// Example: Where("age", "bad-op", 5) on a query for users would give
+	// g.V().hasLabel('user'), which matches all users. A caller who runs that
+	// traversal, for example with Drop(), changes elements that the query
+	// did not select. A nil result cannot be run by mistake.
+	if q.err != nil {
+		return nil
+	}
 	query := q.buildBaseQuery()
 	return q.doOrderSkipRange(query)
 }
@@ -766,49 +917,15 @@ func (q *Query[T]) doOrderSkipRange(query *gremlingo.GraphTraversal) *gremlingo.
 	return query
 }
 
-func (q *Query[T]) addQueryConditions(query *gremlingo.GraphTraversal) { //nolint:gocognit
-	// Apply conditions
+func (q *Query[T]) addQueryConditions(query *gremlingo.GraphTraversal) {
 	for _, condition := range q.conditions {
-		if condition.traversal != nil {
+		switch {
+		case condition.traversal != nil:
 			query = query.Where(condition.traversal)
-			continue
-		}
-		switch condition.operator {
-		case comparator.EQ, "eq":
-			if condition.field == "id" {
-				query = query.HasId(condition.value)
-			} else {
-				query = query.Has(condition.field, condition.value)
-			}
-		case comparator.NEQ, "neq":
-			query = query.Has(condition.field, gremlingo.P.Neq(condition.value))
-		case comparator.GT, "gt":
-			query = query.Has(condition.field, gremlingo.P.Gt(condition.value))
-		case comparator.GTE, "gte":
-			query = query.Has(condition.field, gremlingo.P.Gte(condition.value))
-		case comparator.LT, "lt":
-			query = query.Has(condition.field, gremlingo.P.Lt(condition.value))
-		case comparator.LTE, "lte":
-			query = query.Has(condition.field, gremlingo.P.Lte(condition.value))
-		case comparator.CONTAINS:
-			if strVal, ok := condition.value.(string); ok {
-				query = query.Has(condition.field, gremlingo.TextP.Containing(strVal))
-			}
-		case comparator.IN, comparator.WITHOUT:
-			var sliceValue []any
-			value := reflect.ValueOf(condition.value)
-			if value.IsValid() && value.Kind() == reflect.Slice {
-				for i := range value.Len() {
-					sliceValue = append(sliceValue, value.Index(i).Interface())
-				}
-			} else {
-				sliceValue = append(sliceValue, condition.value)
-			}
-			if comparator.WITHOUT == condition.operator {
-				query = query.Has(condition.field, gremlingo.P.Without(sliceValue))
-			} else {
-				query = query.Has(condition.field, gremlingo.P.Within(sliceValue))
-			}
+		case condition.idLookup:
+			query = query.HasId(condition.predicate)
+		default:
+			query = query.Has(condition.field, condition.predicate)
 		}
 	}
 }

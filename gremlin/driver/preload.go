@@ -68,7 +68,7 @@ func (q *Query[T]) PreloadDedup(fieldPaths ...string) *Query[T] {
 
 func (q *Query[T]) preload(dedup bool, fieldPaths ...string) *Query[T] {
 	if q.isEdgeQuery {
-		q.err = errors.New("preload: not supported on edge queries")
+		q.setErr(errors.New("preload: not supported on edge queries"))
 		return q
 	}
 	modelType := reflect.TypeFor[T]()
@@ -78,12 +78,12 @@ func (q *Query[T]) preload(dedup bool, fieldPaths ...string) *Query[T] {
 	for _, fieldPath := range fieldPaths {
 		rootField, err := q.mergePreloadPath(fieldPath, dedup)
 		if err != nil {
-			q.err = err
+			q.setErr(err)
 			return q
 		}
 		traversal, err := buildPreloadTraversal(modelType, rootField, q.preloads[rootField])
 		if err != nil {
-			q.err = err
+			q.setErr(err)
 			return q
 		}
 		q.subTraversals[rootField] = traversal
