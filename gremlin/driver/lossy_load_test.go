@@ -3,6 +3,7 @@ package driver_test
 import (
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -41,7 +42,9 @@ func lossyLoadResult(data map[any]any) *gremlingo.Result {
 
 // Each row loads one stored value into one field. A value that does not fit
 // must leave the field at its zero value and give exactly one skip entry.
-// Before the fix, no row gave an entry.
+// Before the fix, the overflow rows loaded wrapped numbers (5000000000 into
+// int32 gave 705032704, 300 into int8 gave 44) and gave no entry. A float with
+// a fraction truncates, as before, and gives no entry.
 func TestLossyLoadNumericFit(t *testing.T) {
 	t.Parallel()
 
@@ -58,6 +61,14 @@ func TestLossyLoadNumericFit(t *testing.T) {
 		skip     *skip
 	}{
 		// Confirmed cases from the bug report.
+		{
+			"Int64OverflowsInt32", "i32", "I32", int64(5000000000), int32(0),
+			&skip{"int64", "value 5000000000 overflows int32"},
+		},
+		{
+			"Int64OverflowsInt8", "i8", "I8", int64(300), int8(0),
+			&skip{"int64", "value 300 overflows int8"},
+		},
 		{
 			"StringIntoInt32", "i32", "I32", "42", int32(0),
 			&skip{"string", "cannot convert string \"42\" to int32"},
@@ -97,28 +108,198 @@ func TestLossyLoadNumericFit(t *testing.T) {
 			&skip{"map[string]interface {}", "cannot convert map[string]interface {} to int32"},
 		},
 
+		// Signed integer boundaries.
+		{"Int8Max", "i8", "I8", int64(math.MaxInt8), int8(math.MaxInt8), nil},
+		{
+			"Int8MaxPlusOne", "i8", "I8", int64(math.MaxInt8 + 1), int8(0),
+			&skip{"int64", "value 128 overflows int8"},
+		},
+		{"Int8Min", "i8", "I8", int64(math.MinInt8), int8(math.MinInt8), nil},
+		{
+			"Int8MinMinusOne", "i8", "I8", int64(math.MinInt8 - 1), int8(0),
+			&skip{"int64", "value -129 overflows int8"},
+		},
+		{"Int16Max", "i16", "I16", int32(math.MaxInt16), int16(math.MaxInt16), nil},
+		{
+			"Int16MaxPlusOne", "i16", "I16", int32(math.MaxInt16 + 1), int16(0),
+			&skip{"int32", "value 32768 overflows int16"},
+		},
+		{"Int16Min", "i16", "I16", int32(math.MinInt16), int16(math.MinInt16), nil},
+		{
+			"Int16MinMinusOne", "i16", "I16", int32(math.MinInt16 - 1), int16(0),
+			&skip{"int32", "value -32769 overflows int16"},
+		},
+		{"Int32Max", "i32", "I32", int64(math.MaxInt32), int32(math.MaxInt32), nil},
+		{
+			"Int32MaxPlusOne", "i32", "I32", int64(math.MaxInt32 + 1), int32(0),
+			&skip{"int64", "value 2147483648 overflows int32"},
+		},
+		{"Int32Min", "i32", "I32", int64(math.MinInt32), int32(math.MinInt32), nil},
+		{
+			"Int32MinMinusOne", "i32", "I32", int64(math.MinInt32 - 1), int32(0),
+			&skip{"int64", "value -2147483649 overflows int32"},
+		},
+		{"Int64MaxFromUint64", "i64", "I64", uint64(math.MaxInt64), int64(math.MaxInt64), nil},
+		{
+			"Int64MaxPlusOneFromUint64", "i64", "I64", uint64(math.MaxInt64 + 1), int64(0),
+			&skip{"uint64", "value 9223372036854775808 overflows int64"},
+		},
+		{"Int64Min", "i64", "I64", int64(math.MinInt64), int64(math.MinInt64), nil},
+
+		// Unsigned integer boundaries and negative values.
+		{"Uint8Max", "u8", "U8", int64(math.MaxUint8), uint8(math.MaxUint8), nil},
+		{
+			"Uint8MaxPlusOne", "u8", "U8", int64(math.MaxUint8 + 1), uint8(0),
+			&skip{"int64", "value 256 overflows uint8"},
+		},
+		{
+			"Uint8FromNegative", "u8", "U8", int64(-1), uint8(0),
+			&skip{"int64", "negative value -1 does not fit uint8"},
+		},
+		{"Uint16Max", "u16", "U16", int32(math.MaxUint16), uint16(math.MaxUint16), nil},
+		{
+			"Uint16MaxPlusOne", "u16", "U16", int32(math.MaxUint16 + 1), uint16(0),
+			&skip{"int32", "value 65536 overflows uint16"},
+		},
+		{"Uint32Max", "u32", "U32", int64(math.MaxUint32), uint32(math.MaxUint32), nil},
+		{
+			"Uint32MaxPlusOne", "u32", "U32", int64(math.MaxUint32 + 1), uint32(0),
+			&skip{"int64", "value 4294967296 overflows uint32"},
+		},
+		{"Uint64Max", "u64", "U64", uint64(math.MaxUint64), uint64(math.MaxUint64), nil},
+		{
+			"Uint64FromNegative", "u64", "U64", int64(math.MinInt64), uint64(0),
+			&skip{"int64", "negative value -9223372036854775808 does not fit uint64"},
+		},
+		{"UintFromZero", "uint", "Uint", int32(0), uint(0), nil},
+
 		// Lossless conversions still load.
 		{"Int64FiveIntoInt8", "i8", "I8", int64(5), int8(5), nil},
 		{"Int32IntoInt64", "i64", "I64", int32(-7), int64(-7), nil},
 		{"Uint64IntoUint8", "u8", "U8", uint64(9), uint8(9), nil},
 		{"Int64IntoFloat64", "f64", "F64", int64(3), float64(3), nil},
 
+		// Float into integer.
+		{"WholeFloatIntoInt", "int", "Int", float64(8.0), 8, nil},
+		{"WholeFloat32IntoInt", "int", "Int", float32(2), 2, nil},
+		{"NegativeWholeFloatIntoInt8", "i8", "I8", float64(-128), int8(-128), nil},
+		{"Int64MinAsFloat", "i64", "I64", float64(math.MinInt64), int64(math.MinInt64), nil},
+		{"FractionTruncatesIntoInt", "int", "Int", float64(8.5), 8, nil},
+		{"NegativeFractionTruncatesIntoInt", "int", "Int", float64(-8.5), -8, nil},
+		{"FractionBelowInt8Max", "i8", "I8", float64(127.9), int8(127), nil},
+		{
+			"FractionAboveInt8Max", "i8", "I8", float64(128.5), int8(0),
+			&skip{"float64", "value 128.5 overflows int8"},
+		},
+		{"FractionAboveInt8Min", "i8", "I8", float64(-128.9), int8(-128), nil},
+		{
+			"FractionBelowInt8Min", "i8", "I8", float64(-129.5), int8(0),
+			&skip{"float64", "value -129.5 overflows int8"},
+		},
+		{
+			"NaNIntoInt", "int", "Int", math.NaN(), 0,
+			&skip{"float64", "value NaN is not a finite number for int"},
+		},
+		{
+			"InfIntoInt", "int", "Int", math.Inf(1), 0,
+			&skip{"float64", "value +Inf is not a finite number for int"},
+		},
+		{
+			"FloatOverflowsInt8", "i8", "I8", float64(200), int8(0),
+			&skip{"float64", "value 200 overflows int8"},
+		},
+		{
+			"FloatOverflowsInt64", "i64", "I64", float64(1 << 63), int64(0),
+			&skip{"float64", "value 9.223372036854776e+18 overflows int64"},
+		},
+		{
+			"LargestFloatBelowInt64Max", "i64", "I64", float64(1<<63 - 1024),
+			int64(1<<63 - 1024), nil,
+		},
+		{
+			"FloatBelowInt64Min", "i64", "I64", float64(-(1 << 63) - 2048), int64(0),
+			&skip{"float64", "value -9.223372036854778e+18 overflows int64"},
+		},
+		{"WholeFloatIntoUint8", "u8", "U8", float64(255), uint8(255), nil},
+		{
+			"NegativeFloatIntoUint", "uint", "Uint", float64(-1), uint(0),
+			&skip{"float64", "negative value -1 does not fit uint"},
+		},
+		{"FractionTruncatesIntoUint", "uint", "Uint", float64(0.5), uint(0), nil},
+		{"NegativeFractionTruncatesToZero", "uint", "Uint", float64(-0.5), uint(0), nil},
+		{
+			"NegativeFractionBelowZeroIntoUint", "uint", "Uint", float64(-1.5), uint(0),
+			&skip{"float64", "negative value -1.5 does not fit uint"},
+		},
+		{
+			"FloatOverflowsUint64", "u64", "U64", float64(1 << 64), uint64(0),
+			&skip{"float64", "value 1.8446744073709552e+19 overflows uint64"},
+		},
+		{
+			"LargestFloatBelowUint64Max", "u64", "U64", float64(1<<64 - 2048),
+			uint64(1<<64 - 2048), nil,
+		},
+
+		// Float into float32.
+		{"Float64IntoFloat32", "f32", "F32", float64(3.5), float32(3.5), nil},
+		{
+			"Float32MaxIntoFloat32",
+			"f32",
+			"F32",
+			float64(math.MaxFloat32),
+			float32(math.MaxFloat32),
+			nil,
+		},
+		{
+			"Float64OverflowsFloat32", "f32", "F32", float64(1e39), float32(0),
+			&skip{"float64", "value 1e+39 overflows float32"},
+		},
+
+		// These conversions change the value but are not refused.
+		{"Float64RoundsIntoFloat32", "f32", "F32", float64(0.1), float32(0.1), nil},
+		{"Float64UnderflowsToZero", "f32", "F32", float64(1e-50), float32(0), nil},
+		{"Int64AboveTwoPow53IntoFloat64", "f64", "F64", int64(1<<53 + 1), float64(1 << 53), nil},
+
+		// Pointer fields stay nil.
+		{
+			"PointerFieldOverflow", "ptrI8", "PtrI8", int64(300), (*int8)(nil),
+			&skip{"int64", "value 300 overflows int8"},
+		},
+		{"PointerFieldFits", "ptrI8", "PtrI8", int64(-3), new(int8(-3)), nil},
+
 		// Slice elements.
 		{
 			"SliceElementsSkipped", "i8s", "I8s",
-			[]any{int64(1), true, "x", nil, int64(-128)},
+			[]any{int64(1), int64(300), "x", nil, int64(-128)},
 			[]int8{1, 0, 0, 0, -128},
 			&skip{
 				"list",
-				"element 1: cannot convert bool true to int8; element 2: cannot convert string \"x\" to int8",
+				"element 1: value 300 overflows int8; element 2: cannot convert string \"x\" to int8",
 			},
+		},
+		{
+			"PointerSliceElementSkipped", "ptrI32s", "PtrI32s",
+			[]any{int64(5000000000), int32(7)},
+			[]*int32{nil, new(int32(7))},
+			&skip{"list", "element 0: value 5000000000 overflows int32"},
+		},
+		{
+			"FloatSliceElementSkipped", "floats", "Floats",
+			[]any{float64(1.5), float64(-1e39)},
+			[]float32{1.5, 0},
+			&skip{"list", "element 1: value -1e+39 overflows float32"},
 		},
 		{"SliceElementsFit", "i8s", "I8s", []any{int64(1), int32(-2)}, []int8{1, -2}, nil},
 		{"NilSliceElementNotReported", "i8s", "I8s", []any{nil, int64(4)}, []int8{0, 4}, nil},
+		{
+			"SingleValueIntoSliceOverflow", "i8s", "I8s", int64(300), []int8(nil),
+			&skip{"int64", "value 300 overflows int8"},
+		},
 
 		// No value is not a skipped value.
 		{"NilValueNotReported", "i8", "I8", nil, int8(0), nil},
 		{"EmptyListNotReported", "i8", "I8", []any{}, int8(0), nil},
+		{"NumberIntoStringStillFormats", "text", "Text", int64(5000000000), "5000000000", nil},
 	}
 
 	for _, tc := range cases {
@@ -180,8 +361,7 @@ func lossyLoadFormat(v any) string {
 }
 
 // The existing exported functions keep their behaviour: no error for a value
-// that does not fit, and only top-level narrowed entries. The conversion of
-// 300 into int8 wraps to 44.
+// that does not fit, and only top-level narrowed entries.
 func TestLossyLoadExportedFunctionsKeepBehaviour(t *testing.T) {
 	t.Parallel()
 	data := map[any]any{
@@ -199,8 +379,8 @@ func TestLossyLoadExportedFunctionsKeepBehaviour(t *testing.T) {
 	if !slices.Equal(narrowed, want) {
 		t.Errorf("narrowed = %+v, want %+v", narrowed, want)
 	}
-	if v.I8 != 44 || v.Text != "a" {
-		t.Errorf("I8 = %d, Text = %q, want 44 and \"a\"", v.I8, v.Text)
+	if v.I8 != 0 || v.Text != "a" {
+		t.Errorf("I8 = %d, Text = %q, want 0 and \"a\"", v.I8, v.Text)
 	}
 	var plain lossyLoadVertex
 	if plainErr := driver.UnloadGremlinResultIntoStruct(
@@ -209,8 +389,8 @@ func TestLossyLoadExportedFunctionsKeepBehaviour(t *testing.T) {
 	); plainErr != nil {
 		t.Fatalf("unload returned error: %v", plainErr)
 	}
-	if plain.I8 != 44 {
-		t.Errorf("I8 = %d, want 44", plain.I8)
+	if plain.I8 != 0 {
+		t.Errorf("I8 = %d, want 0", plain.I8)
 	}
 }
 
@@ -241,11 +421,11 @@ func TestLossyLoadPreloadedVertices(t *testing.T) {
 	var v lossyLoadOwner
 	report, err := driver.UnloadReportingForLossyLoadTest(&v, map[any]any{
 		"name": "owner",
-		"Best": []any{map[any]any{"age": "old", "name": []any{"x", "y"}}},
+		"Best": []any{map[any]any{"age": int64(300), "name": []any{"x", "y"}}},
 		"Friends": []any{
 			map[any]any{"age": int64(20)},
 			map[any]any{"broken": "anything"},
-			map[any]any{"age": true},
+			map[any]any{"age": float64(200)},
 		},
 	})
 	if err != nil {
@@ -261,14 +441,14 @@ func TestLossyLoadPreloadedVertices(t *testing.T) {
 		{
 			Property:   "age",
 			Field:      "Best.Age",
-			StoredType: "string",
-			Reason:     "cannot convert string \"old\" to int8",
+			StoredType: "int64",
+			Reason:     "value 300 overflows int8",
 		},
 		{
 			Property:   "age",
 			Field:      "Friends[2].Age",
-			StoredType: "bool",
-			Reason:     "cannot convert bool true to int8",
+			StoredType: "float64",
+			Reason:     "value 200 overflows int8",
 		},
 	}
 	if !slices.Equal(report.Skipped, wantSkipped) {
@@ -312,7 +492,7 @@ func TestLossyLoadWarningsReachLogger(t *testing.T) {
 	logger := &lossyLoadRecordingLogger{}
 	v, err := driver.UnloadAndLogForLossyLoadTest[lossyLoadOwner](logger, map[any]any{
 		"name": []any{"a", "b"},
-		"Best": []any{map[any]any{"age": "old"}},
+		"Best": []any{map[any]any{"age": int64(300)}},
 		"Friends": []any{
 			map[any]any{"broken": "anything"},
 		},
@@ -329,8 +509,8 @@ func TestLossyLoadWarningsReachLogger(t *testing.T) {
 		"preloaded vertex for lossyLoadOwner was skipped: load related vertex into field " +
 			`Friends[0]: deserialize property "broken" into field Broken: ` +
 			"deserialize into driver_test.lossyLoadFailingValue: bad stored value",
-		`gremlin property "age" stored as string does not fit field lossyLoadOwner.Best.Age ` +
-			"and was skipped: cannot convert string \"old\" to int8" + lossyLoadWritesBack,
+		`gremlin property "age" stored as int64 does not fit field lossyLoadOwner.Best.Age ` +
+			"and was skipped: value 300 overflows int8" + lossyLoadWritesBack,
 	}
 	if !slices.Equal(logger.warns, want) {
 		t.Errorf("warnings =\n%q\nwant\n%q", logger.warns, want)
@@ -342,7 +522,7 @@ func TestLossyLoadOneWarningPerSliceProperty(t *testing.T) {
 	t.Parallel()
 	logger := &lossyLoadRecordingLogger{}
 	v, err := driver.UnloadAndLogForLossyLoadTest[lossyLoadVertex](logger, map[any]any{
-		"i8s": []any{"x", int64(2), true},
+		"i8s": []any{int64(300), int64(2), true},
 	})
 	if err != nil {
 		t.Fatalf("unload returned error: %v", err)
@@ -352,7 +532,7 @@ func TestLossyLoadOneWarningPerSliceProperty(t *testing.T) {
 	}
 	want := []string{
 		`gremlin property "i8s" stored as list does not fit field lossyLoadVertex.I8s ` +
-			"and was skipped: element 0: cannot convert string \"x\" to int8; " +
+			"and was skipped: element 0: value 300 overflows int8; " +
 			"element 2: cannot convert bool true to int8" + lossyLoadElementsWriteBack,
 	}
 	if !slices.Equal(logger.warns, want) {
@@ -371,6 +551,7 @@ func TestLossyLoadNarrowedFirstValueDoesNotFit(t *testing.T) {
 		wantReason string
 	}{
 		{"StringFirst", []any{"x", int64(1)}, "cannot convert string \"x\" to int8"},
+		{"OverflowFirst", []any{int64(300), int64(1)}, "value 300 overflows int8"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -506,6 +687,18 @@ func TestLossyLoadFindAggregatesSkips(t *testing.T) {
 			[]string{
 				`gremlin property "i32" stored as string does not fit field lossyLoadVertex.I32 ` +
 					`and was skipped in 2 rows; first: cannot convert string "first" to int32` +
+					lossyLoadWritesBack,
+			},
+		},
+		{
+			"OverflowWithDifferentValues",
+			[]map[any]any{
+				{"i32": int64(5000000000)},
+				{"i32": int64(6000000000)},
+			},
+			[]string{
+				`gremlin property "i32" stored as int64 does not fit field lossyLoadVertex.I32 ` +
+					"and was skipped in 2 rows; first: value 5000000000 overflows int32" +
 					lossyLoadWritesBack,
 			},
 		},

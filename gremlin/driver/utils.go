@@ -409,7 +409,9 @@ func safeConvertible(from, t reflect.Type) bool {
 // character (byte('A') is "A"), which is the intended semantics and keeps a
 // []byte element-wise into a []string field loading as characters, so it
 // stays on the plain Convert path.
-// A refused conversion returns a *notFitError.
+// A numeric conversion that would load a number with no relation to the
+// stored value is refused (see checkNumericFit), because reflect wraps it
+// without an error. A refused conversion returns a *notFitError.
 func convertValue(src reflect.Value, t reflect.Type) (reflect.Value, error) {
 	if !src.IsValid() {
 		return reflect.Value{}, newNotFitError(nil, fitNoValue, "no value for %s", t)
@@ -430,6 +432,9 @@ func convertValue(src reflect.Value, t reflect.Type) (reflect.Value, error) {
 		return reflect.Value{}, newNotFitError(
 			src.Type(), fitCannotConvert, "cannot convert %s to %s", storedDescription(src), t,
 		)
+	}
+	if err := checkNumericFit(src, t); err != nil {
+		return reflect.Value{}, err
 	}
 	return src.Convert(t), nil
 }

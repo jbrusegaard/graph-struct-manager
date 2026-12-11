@@ -3,6 +3,7 @@ package driver
 import (
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"unicode/utf8"
@@ -53,6 +54,9 @@ const (
 	fitCannotConvert
 	fitLength
 	fitElements
+	fitOverflow
+	fitNegative
+	fitNotFinite
 )
 
 // notFitError tells why a stored value does not fit a Go type. It is not
@@ -378,4 +382,120 @@ func (s *skipSummary) log(logger appLogger.Logger, typeName string) {
 		count := s.counts[key]
 		logSkipped(logger, typeName, count.element, count.first, count.rows)
 	}
+}
+
+// Float bounds of the int64 and uint64 ranges. All are powers of two, so
+// they are exact as float64. A float below minInt64Float or at or above
+// maxInt64Float does not fit int64.
+const (
+	minInt64Float  = math.MinInt64
+	maxInt64Float  = math.MaxInt64 + 1
+	maxUint64Float = math.MaxUint64 + 1
+)
+
+// checkNumericFit returns a *notFitError when a numeric conversion of src to
+// t would load a number that has no relation to the stored value.
+// reflect.Value.Convert follows the Go conversion rules and gives no error.
+// These conversions are refused:
+//
+//   - an integer that is out of range for the target width (overflow or
+//     underflow)
+//   - a negative number into an unsigned type
+//   - a float that is NaN or Inf into an integer type
+//   - a float whose whole part is out of range for the integer type
+//   - a float64 that is out of range for float32
+//
+// Other conversions load as before, also when they change the value:
+//
+//   - a float with a fraction into an integer type truncates toward zero
+//     (8.5 loads as 8, -0.5 loads as 0 into an unsigned type)
+//   - an integer above 2^53 into float64 rounds to the nearest float
+//   - a float64 into float32 rounds (0.1), or becomes zero when it is too
+//     small for float32 (1e-50)
+//
+// Values of other kinds always fit.
+func checkNumericFit(src reflect.Value, t reflect.Type) error {
+	target := reflect.Zero(t)
+	switch {
+	case target.CanInt():
+		return checkIntFit(src, target)
+	case target.CanUint():
+		return checkUintFit(src, target)
+	case target.CanFloat():
+		if src.CanFloat() && target.OverflowFloat(src.Float()) {
+			return newNotFitError(src.Type(), fitOverflow, "value %v overflows %s", src, t)
+		}
+	}
+	return nil
+}
+
+// checkIntFit checks a numeric src against the signed integer target.
+func checkIntFit(src, target reflect.Value) error {
+	t := target.Type()
+	switch {
+	case src.CanInt():
+		if target.OverflowInt(src.Int()) {
+			return newNotFitError(src.Type(), fitOverflow, "value %v overflows %s", src, t)
+		}
+	case src.CanUint():
+		// The bound is 2^(bits-1). A comparison of unsigned values needs no
+		// conversion that can wrap.
+		if src.Uint() >= uint64(1)<<(t.Bits()-1) {
+			return newNotFitError(src.Type(), fitOverflow, "value %v overflows %s", src, t)
+		}
+	case src.CanFloat():
+		return checkFloatToIntegerFit(src, target)
+	}
+	return nil
+}
+
+// checkUintFit checks a numeric src against the unsigned integer target.
+func checkUintFit(src, target reflect.Value) error {
+	t := target.Type()
+	switch {
+	case src.CanInt():
+		if src.Int() < 0 {
+			return newNotFitError(
+				src.Type(), fitNegative, "negative value %v does not fit %s", src, t,
+			)
+		}
+		// The bound is 2^bits. A uint64 target holds every non-negative int64.
+		if t.Bits() < 64 && src.Int() >= int64(1)<<t.Bits() {
+			return newNotFitError(src.Type(), fitOverflow, "value %v overflows %s", src, t)
+		}
+	case src.CanUint():
+		if target.OverflowUint(src.Uint()) {
+			return newNotFitError(src.Type(), fitOverflow, "value %v overflows %s", src, t)
+		}
+	case src.CanFloat():
+		return checkFloatToIntegerFit(src, target)
+	}
+	return nil
+}
+
+// checkFloatToIntegerFit checks a float src against the integer target.
+func checkFloatToIntegerFit(src, target reflect.Value) error {
+	t := target.Type()
+	f := src.Float()
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return newNotFitError(
+			src.Type(), fitNotFinite, "value %v is not a finite number for %s", src, t,
+		)
+	}
+	// The Go conversion truncates a fraction toward zero, and the field keeps
+	// that truncated value as before. Thus the range check uses the whole part.
+	whole := math.Trunc(f)
+	if target.CanInt() {
+		if whole < minInt64Float || whole >= maxInt64Float || target.OverflowInt(int64(whole)) {
+			return newNotFitError(src.Type(), fitOverflow, "value %v overflows %s", src, t)
+		}
+		return nil
+	}
+	if whole < 0 {
+		return newNotFitError(src.Type(), fitNegative, "negative value %v does not fit %s", src, t)
+	}
+	if whole >= maxUint64Float || target.OverflowUint(uint64(whole)) {
+		return newNotFitError(src.Type(), fitOverflow, "value %v overflows %s", src, t)
+	}
+	return nil
 }

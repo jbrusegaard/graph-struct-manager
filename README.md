@@ -103,6 +103,8 @@ The driver loads each stored property into its struct field. Sometimes a stored 
 
 The warning also shows the stored value, shortened to 64 characters. If stored values must not reach your logs, set the log level or the logger to agree with this.
 
+A number that is out of range for its field is also skipped. For example, the stored number `300` cannot load into an `int8` field, because `int8` holds only -128 to 127. A float with a fraction is not skipped: it truncates toward zero, so `8.5` loads into an `int` field as `8`.
+
 `Take` and `ID` log one warning for each skipped property:
 
 ```
