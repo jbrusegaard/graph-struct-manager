@@ -61,8 +61,18 @@ type QueryCondition struct {
 
 var (
 	errUnsupportedOperator = errors.New("unsupported operator")
-	errContainsNotString   = errors.New("value must be a string")
+	errContainsNotString   = errors.New("value must be of type string")
+	errNilTraversal        = errors.New("traversal is nil")
 )
+
+// setErr records a builder error. It keeps the first error, because the first
+// error identifies the call that broke the query. A later error is often only
+// a result of the first one.
+func (q *Query[T]) setErr(err error) {
+	if q.err == nil {
+		q.err = err
+	}
+}
 
 // conditionPredicate is the only place that knows the operators that Where
 // supports. Where calls it before it stores a condition. If Where kept an
@@ -87,7 +97,9 @@ func conditionPredicate(operator comparator.Comparator, value any) (any, bool, e
 	case comparator.CONTAINS:
 		strVal, ok := value.(string)
 		if !ok {
-			return nil, false, fmt.Errorf("%w, got %T", errContainsNotString, value)
+			// A named string type or a *string is not converted. The caller
+			// must pass a plain string.
+			return nil, false, fmt.Errorf("%w, got %T; pass a string", errContainsNotString, value)
 		}
 		return gremlingo.TextP.Containing(strVal), false, nil
 	case comparator.IN:
@@ -171,18 +183,18 @@ func (q *Query[T]) AddSubTraversal(
 // serialization, sets the query error. The terminal methods then return that
 // error and do not run a traversal.
 func (q *Query[T]) Where(field string, operator comparator.Comparator, value any) *Query[T] {
-	// Keep the first error. It identifies the call that broke the query.
+	// The query already has an error, so do not do more work.
 	if q.err != nil {
 		return q
 	}
 	serialized, _, err := maybeSerializeValue(value)
 	if err != nil {
-		q.err = fmt.Errorf("where %s: serialize value: %w", field, err)
+		q.setErr(fmt.Errorf("where %s: serialize value: %w", field, err))
 		return q
 	}
 	predicate, isEquality, err := conditionPredicate(operator, serialized)
 	if err != nil {
-		q.err = fmt.Errorf("where %s: operator %q: %w", field, operator, err)
+		q.setErr(fmt.Errorf("where %s: operator %q: %w", field, operator, err))
 		return q
 	}
 
@@ -198,8 +210,14 @@ func (q *Query[T]) Where(field string, operator comparator.Comparator, value any
 	return q
 }
 
-// WhereTraversal adds a custom Gremlin traversal condition
+// WhereTraversal adds a custom Gremlin traversal condition.
+// A nil traversal sets the query error. If the query ignored the nil filter,
+// it would match more elements than the caller asked for.
 func (q *Query[T]) WhereTraversal(traversal *gremlingo.GraphTraversal) *Query[T] {
+	if traversal == nil {
+		q.setErr(fmt.Errorf("where traversal: %w", errNilTraversal))
+		return q
+	}
 	queryCondition := QueryCondition{
 		traversal: traversal,
 	}
@@ -257,12 +275,16 @@ func (q *Query[T]) Dedup() *Query[T] {
 
 // PreQuery sets a traversal to run before applying query conditions.
 // When set, it replaces the default V() start for the query.
+// A nil traversal sets the query error. For example, BuildQuery returns nil
+// for an invalid query. If PreQuery ignored the nil start, the query would
+// start at all elements and match more than the caller asked for.
 func (q *Query[T]) PreQuery(traversal *gremlingo.GraphTraversal) *Query[T] {
 	if traversal == nil {
+		q.setErr(fmt.Errorf("prequery: %w", errNilTraversal))
 		return q
 	}
 	if q.fromVertexID != nil || q.toVertexID != nil {
-		q.err = errors.New("prequery: cannot be combined with From/To")
+		q.setErr(errors.New("prequery: cannot be combined with From/To"))
 		return q
 	}
 	q.preTraversal = traversal
@@ -302,16 +324,16 @@ func (q *Query[T]) To(vertex any) *Query[T] {
 // setEndpoint validates and stores a From/To endpoint constraint.
 func (q *Query[T]) setEndpoint(vertex any, target *any, step string) *Query[T] {
 	if !q.isEdgeQuery {
-		q.err = fmt.Errorf("%s: only supported on edge queries", strings.ToLower(step))
+		q.setErr(fmt.Errorf("%s: only supported on edge queries", strings.ToLower(step)))
 		return q
 	}
 	if q.preTraversal != nil {
-		q.err = fmt.Errorf("%s: cannot be combined with PreQuery", strings.ToLower(step))
+		q.setErr(fmt.Errorf("%s: cannot be combined with PreQuery", strings.ToLower(step)))
 		return q
 	}
 	id, err := resolveEndpointID(vertex)
 	if err != nil {
-		q.err = fmt.Errorf("%s vertex: %w", strings.ToLower(step), err)
+		q.setErr(fmt.Errorf("%s vertex: %w", strings.ToLower(step), err))
 		return q
 	}
 	*target = id

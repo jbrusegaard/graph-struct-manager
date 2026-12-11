@@ -11,6 +11,9 @@ var ErrUnsupportedOperatorWhereValidationForTest = errUnsupportedOperator
 // ErrContainsNotStringWhereValidationForTest exposes errContainsNotString.
 var ErrContainsNotStringWhereValidationForTest = errContainsNotString
 
+// ErrNilTraversalWhereValidationForTest exposes errNilTraversal.
+var ErrNilTraversalWhereValidationForTest = errNilTraversal
+
 // NewOfflineDriverWhereValidationForTest returns a driver without a remote
 // connection. Debug is on, so the logger records each traversal that a
 // terminal method is about to send.

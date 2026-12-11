@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	gremlingo "github.com/apache/tinkerpop/gremlin-go/v3/driver"
 	"github.com/jbrusegaard/graph-struct-manager/comparator"
 	"github.com/jbrusegaard/graph-struct-manager/gremlin/driver"
 	"github.com/jbrusegaard/graph-struct-manager/gsmtypes"
@@ -16,6 +17,9 @@ type whereValidationTags []string
 func (t whereValidationTags) SerializeGremlinValue() (string, error) {
 	return strings.Join(t, ","), nil
 }
+
+// whereValidationEmail is a named string type. CONTAINS does not accept it.
+type whereValidationEmail string
 
 type whereValidationUser struct {
 	gsmtypes.Vertex
@@ -201,6 +205,35 @@ func TestWhereValidationTranslation(t *testing.T) {
 			wantGremlin: "g.V().hasLabel('user').has('age',without([1,2]))",
 		},
 		{
+			name: "IN captures the slice when Where is called",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				names := []string{"a", "b"}
+				query := driver.Model[whereValidationUser](db).Where("name", comparator.IN, names)
+				// A later change to the caller's slice must not change the query.
+				names[0] = "z"
+				return query
+			},
+			wantGremlin: "g.V().hasLabel('user').has('name',within(['a','b']))",
+		},
+		{
+			name: "WhereTraversal with a traversal",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				return driver.Model[whereValidationUser](db).
+					WhereTraversal(gremlingo.T__.Has("name", "x"))
+			},
+			// The translator writes an anonymous traversal without "__.".
+			wantGremlin: "g.V().hasLabel('user').where(has('name','x'))",
+		},
+		{
+			name: "PreQuery with a traversal",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				return driver.Model[whereValidationUser](db).
+					PreQuery(db.G().V().Has("name", "x")).
+					Where("age", comparator.GT, 1)
+			},
+			wantGremlin: "g.V().has('name','x').hasLabel('user').has('age',gt(1))",
+		},
+		{
 			name: "package-level Where",
 			build: func(db *driver.GremlinDriver) whereValidationQuery {
 				return driver.Where[whereValidationUser](db, "name", comparator.EQ, "x")
@@ -215,7 +248,28 @@ func TestWhereValidationTranslation(t *testing.T) {
 				return driver.Model[whereValidationUser](db).Where("name", comparator.CONTAINS, 123)
 			},
 			wantErr:     driver.ErrContainsNotStringWhereValidationForTest,
-			wantErrText: `where name: operator "contains": value must be a string, got int`,
+			wantErrText: `where name: operator "contains": value must be of type string, got int; pass a string`,
+		},
+		{
+			name: "CONTAINS with a named string type",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				return driver.Model[whereValidationUser](db).
+					Where("name", comparator.CONTAINS, whereValidationEmail("al"))
+			},
+			wantErr: driver.ErrContainsNotStringWhereValidationForTest,
+			wantErrText: `where name: operator "contains": value must be of type string, ` +
+				`got driver_test.whereValidationEmail; pass a string`,
+		},
+		{
+			name: "CONTAINS with a string pointer",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				value := "al"
+				return driver.Model[whereValidationUser](
+					db,
+				).Where("name", comparator.CONTAINS, &value)
+			},
+			wantErr:     driver.ErrContainsNotStringWhereValidationForTest,
+			wantErrText: `where name: operator "contains": value must be of type string, got *string; pass a string`,
 		},
 		{
 			name: "unknown operator ==",
@@ -252,6 +306,63 @@ func TestWhereValidationTranslation(t *testing.T) {
 			wantErr:     driver.ErrUnsupportedOperatorWhereValidationForTest,
 			wantErrText: `where name: operator "like": unsupported operator`,
 		},
+		// Before the fix, a nil WhereTraversal or PreQuery argument was
+		// ignored, and the query matched more elements.
+		{
+			name: "WhereTraversal with nil",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				return driver.Model[whereValidationUser](db).WhereTraversal(nil)
+			},
+			wantErr:     driver.ErrNilTraversalWhereValidationForTest,
+			wantErrText: "where traversal: traversal is nil",
+		},
+		{
+			name: "PreQuery with nil",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				return driver.Model[whereValidationUser](db).PreQuery(nil)
+			},
+			wantErr:     driver.ErrNilTraversalWhereValidationForTest,
+			wantErrText: "prequery: traversal is nil",
+		},
+		{
+			name: "PreQuery with BuildQuery of an invalid query",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				inner := driver.Model[whereValidationUser](db).Where("name", "like", "x")
+				return driver.Model[whereValidationUser](db).PreQuery(inner.BuildQuery())
+			},
+			wantErr:     driver.ErrNilTraversalWhereValidationForTest,
+			wantErrText: "prequery: traversal is nil",
+		},
+		// The first builder error is kept, whichever builder sets it.
+		{
+			name: "first error is kept: Where, then WhereTraversal and PreQuery",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				return driver.Model[whereValidationUser](db).
+					Where("name", "like", "x").
+					WhereTraversal(nil).
+					PreQuery(nil)
+			},
+			wantErr:     driver.ErrUnsupportedOperatorWhereValidationForTest,
+			wantErrText: `where name: operator "like": unsupported operator`,
+		},
+		{
+			name: "first error is kept: PreQuery, then Where",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				return driver.Model[whereValidationUser](db).
+					PreQuery(nil).
+					Where("name", "like", "x")
+			},
+			wantErr:     driver.ErrNilTraversalWhereValidationForTest,
+			wantErrText: "prequery: traversal is nil",
+		},
+		{
+			name: "first error is kept: From, then PreQuery",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				return driver.Model[whereValidationUser](db).From("v1").PreQuery(nil)
+			},
+			// This error has no sentinel, so the row checks only the text.
+			wantErrText: "from: only supported on edge queries",
+		},
 	}
 
 	for _, test := range tests {
@@ -260,7 +371,7 @@ func TestWhereValidationTranslation(t *testing.T) {
 			db := driver.NewOfflineDriverWhereValidationForTest(logger)
 			query := test.build(db)
 
-			if test.wantErr == nil {
+			if test.wantErrText == "" {
 				if err := query.Err(); err != nil {
 					t.Fatalf("Err() = %v, want nil", err)
 				}
@@ -284,18 +395,18 @@ func TestWhereValidationTranslation(t *testing.T) {
 				t.Errorf("BuildQuery() = %s, want nil", got)
 			}
 			queryErr := query.Err()
-			if !errors.Is(queryErr, test.wantErr) {
+			if queryErr == nil {
+				t.Fatalf("Err() = nil, want %q", test.wantErrText)
+			}
+			if test.wantErr != nil && !errors.Is(queryErr, test.wantErr) {
 				t.Fatalf("Err() = %v, want errors.Is %v", queryErr, test.wantErr)
 			}
 			if queryErr.Error() != test.wantErrText {
 				t.Errorf("Err() = %q, want %q", queryErr.Error(), test.wantErrText)
 			}
 			_, findErr := query.Find()
-			if !errors.Is(findErr, test.wantErr) {
-				t.Fatalf("Find() error = %v, want errors.Is %v", findErr, test.wantErr)
-			}
-			if findErr.Error() != test.wantErrText {
-				t.Errorf("Find() error = %q, want %q", findErr.Error(), test.wantErrText)
+			if findErr == nil || findErr.Error() != test.wantErrText {
+				t.Errorf("Find() error = %v, want %q", findErr, test.wantErrText)
 			}
 		})
 	}
@@ -317,11 +428,50 @@ func runWhereValidationTerminal(
 }
 
 // TestWhereValidationTerminalMethods shows that the terminal methods return
-// the Where error and do not send a traversal. The offline driver has no
+// the builder error and do not send a traversal. The offline driver has no
 // connection. A sent traversal writes a "Running Query" line, and the method
 // returns a gremlin-go error or panics instead.
 func TestWhereValidationTerminalMethods(t *testing.T) {
-	const wantErrText = `where name: operator "contains": value must be a string, got int`
+	invalidQueries := []struct {
+		name        string
+		build       func(db *driver.GremlinDriver) whereValidationQuery
+		wantErr     error
+		wantErrText string
+	}{
+		{
+			name: "CONTAINS with an int",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				return driver.Model[whereValidationUser](db).Where("name", comparator.CONTAINS, 123)
+			},
+			wantErr:     driver.ErrContainsNotStringWhereValidationForTest,
+			wantErrText: `where name: operator "contains": value must be of type string, got int; pass a string`,
+		},
+		{
+			name: "WhereTraversal with nil",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				return driver.Model[whereValidationUser](db).WhereTraversal(nil)
+			},
+			wantErr:     driver.ErrNilTraversalWhereValidationForTest,
+			wantErrText: "where traversal: traversal is nil",
+		},
+		{
+			name: "PreQuery with nil",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				return driver.Model[whereValidationUser](db).PreQuery(nil)
+			},
+			wantErr:     driver.ErrNilTraversalWhereValidationForTest,
+			wantErrText: "prequery: traversal is nil",
+		},
+		{
+			name: "PreQuery with BuildQuery of an invalid query",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				inner := driver.Model[whereValidationUser](db).Where("name", "like", "x")
+				return driver.Model[whereValidationUser](db).PreQuery(inner.BuildQuery())
+			},
+			wantErr:     driver.ErrNilTraversalWhereValidationForTest,
+			wantErrText: "prequery: traversal is nil",
+		},
+	}
 
 	terminals := []struct {
 		name string
@@ -353,22 +503,24 @@ func TestWhereValidationTerminalMethods(t *testing.T) {
 	}
 
 	for _, terminal := range terminals {
-		t.Run(terminal.name+" with invalid Where", func(t *testing.T) {
-			logger := &whereValidationLogger{}
-			db := driver.NewOfflineDriverWhereValidationForTest(logger)
-			query := driver.Model[whereValidationUser](db).Where("name", comparator.CONTAINS, 123)
+		for _, invalid := range invalidQueries {
+			t.Run(terminal.name+" with "+invalid.name, func(t *testing.T) {
+				logger := &whereValidationLogger{}
+				db := driver.NewOfflineDriverWhereValidationForTest(logger)
+				query := invalid.build(db)
 
-			err := runWhereValidationTerminal(terminal.run, query)
-			if !errors.Is(err, driver.ErrContainsNotStringWhereValidationForTest) {
-				t.Fatalf("error = %v, want the Where validation error", err)
-			}
-			if err.Error() != wantErrText {
-				t.Errorf("error = %q, want %q", err.Error(), wantErrText)
-			}
-			if len(logger.infoLines) != 0 {
-				t.Errorf("a traversal was sent: %v", logger.infoLines)
-			}
-		})
+				err := runWhereValidationTerminal(terminal.run, query)
+				if !errors.Is(err, invalid.wantErr) {
+					t.Fatalf("error = %v, want errors.Is %v", err, invalid.wantErr)
+				}
+				if err.Error() != invalid.wantErrText {
+					t.Errorf("error = %q, want %q", err.Error(), invalid.wantErrText)
+				}
+				if len(logger.infoLines) != 0 {
+					t.Errorf("a traversal was sent: %v", logger.infoLines)
+				}
+			})
+		}
 
 		// Control row: a valid query reaches the send step. This proves that
 		// the assertions above can detect a sent traversal.
