@@ -852,8 +852,16 @@ users := driver.Model[TestVertex](db).
 `Where` rejects an operator that is not in the list above (the aliases `"eq"`, `"neq"`, `"gt"`,
 `"gte"`, `"lt"` and `"lte"` are also accepted). It also rejects `CONTAINS` with a value that is not
 a string after serialization. The terminal methods (`Find`, `Take`, `Count`, `Delete`, `Updates`,
-and so on) then return the error and send no traversal. `BuildQuery` returns a traversal that
-always fails with the error text.
+and so on) then return the error and send no traversal. `BuildQuery` returns nil when the query
+has an error; check `Query.Err()` first:
+
+```go
+q := driver.Model[TestVertex](db).Where("name", "like", "J")
+if err := q.Err(); err != nil {
+    return err // where name: operator "like": unsupported operator
+}
+traversal := q.BuildQuery()
+```
 
 ### WhereTraversal
 

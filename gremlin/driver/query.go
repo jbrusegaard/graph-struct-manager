@@ -386,8 +386,8 @@ func (q *Query[T]) OrderBy(field string, order GremlinOrder) *Query[T] {
 
 // Find executes the query and returns all matching results
 func (q *Query[T]) Find() ([]T, error) {
-	if q.err != nil {
-		return nil, q.err
+	if err := q.Err(); err != nil {
+		return nil, err
 	}
 	query := q.buildBaseQuery()
 	if len(q.selectedFields) > 0 {
@@ -421,8 +421,8 @@ func (q *Query[T]) Find() ([]T, error) {
 // Take executes the query and returns the first result
 func (q *Query[T]) Take() (T, error) {
 	var v T
-	if q.err != nil {
-		return v, q.err
+	if err := q.Err(); err != nil {
+		return v, err
 	}
 	query := q.buildBaseQuery()
 	if len(q.selectedFields) > 0 {
@@ -454,8 +454,8 @@ func (q *Query[T]) Take() (T, error) {
 
 // Count returns the number of matching results
 func (q *Query[T]) Count() (int, error) {
-	if q.err != nil {
-		return 0, q.err
+	if err := q.Err(); err != nil {
+		return 0, err
 	}
 	query := q.BuildQuery().Count()
 	q.db.logTraversal(query)
@@ -475,8 +475,8 @@ func (q *Query[T]) Count() (int, error) {
 
 // Delete deletes all matching results
 func (q *Query[T]) Delete() error {
-	if q.err != nil {
-		return q.err
+	if err := q.Err(); err != nil {
+		return err
 	}
 	query := q.BuildQuery().Drop()
 	q.db.logTraversal(query)
@@ -488,8 +488,8 @@ func (q *Query[T]) Delete() error {
 // than using where
 func (q *Query[T]) ID(id any) (T, error) {
 	var v T
-	if q.err != nil {
-		return v, q.err
+	if err := q.Err(); err != nil {
+		return v, err
 	}
 	query := q.startTraversal(id)
 	if len(q.labels) > 0 {
@@ -533,8 +533,8 @@ func (q *Query[T]) Update(propertyName string, value any) error {
 // refreshed as part of the update; models can rename or disable this via
 // gsmtypes.LastModifiedPropertyType
 func (q *Query[T]) Updates(properties map[string]any) error {
-	if q.err != nil {
-		return q.err
+	if err := q.Err(); err != nil {
+		return err
 	}
 	if len(properties) == 0 {
 		return nil
@@ -606,8 +606,8 @@ func (q *Query[T]) RemoveProperty(propertyName string) error {
 // refreshed as part of the removal; models can rename or disable this via
 // gsmtypes.LastModifiedPropertyType
 func (q *Query[T]) RemoveProperties(propertyNames ...string) error {
-	if q.err != nil {
-		return q.err
+	if err := q.Err(); err != nil {
+		return err
 	}
 	if len(propertyNames) == 0 {
 		return nil
@@ -747,17 +747,20 @@ func (q *Query[T]) logNarrowedProperties(narrowed []NarrowedProperty) {
 	}
 }
 
+// Err returns the query error, or nil when the query is valid. Where and the
+// other builder methods set this error. Call Err before BuildQuery when you
+// run the traversal yourself. The terminal methods check Err for you.
+func (q *Query[T]) Err() error {
+	return q.err
+}
+
 // BuildQuery constructs the Gremlin traversal from the query conditions.
-// If the query has an error (for example from Where), BuildQuery returns a
-// traversal that always fails on the server with the error text. It does not
-// return a traversal without the rejected condition, because that traversal
-// would match more elements than the caller asked for.
+// BuildQuery returns nil if Err() is not nil. Check Err() first.
 func (q *Query[T]) BuildQuery() *gremlingo.GraphTraversal {
+	// A traversal without the rejected condition would match more elements
+	// than the caller asked for. Thus no traversal is better.
 	if q.err != nil {
-		// inject() gives one traverser, so fail() always runs. The traversal
-		// does not read the graph. Steps that the caller adds after fail()
-		// never run.
-		return q.db.g.Inject(0).Fail(q.err.Error())
+		return nil
 	}
 	query := q.buildBaseQuery()
 	return q.doOrderSkipRange(query)

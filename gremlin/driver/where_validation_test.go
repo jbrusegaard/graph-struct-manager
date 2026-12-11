@@ -260,12 +260,18 @@ func TestWhereValidationTranslation(t *testing.T) {
 			db := driver.NewOfflineDriverWhereValidationForTest(logger)
 			query := test.build(db)
 
-			got, err := driver.TranslateWhereValidationForTest(query.BuildQuery())
-			if err != nil {
-				t.Fatalf("translate: %v", err)
-			}
-
 			if test.wantErr == nil {
+				if err := query.Err(); err != nil {
+					t.Fatalf("Err() = %v, want nil", err)
+				}
+				traversal := query.BuildQuery()
+				if traversal == nil {
+					t.Fatal("BuildQuery() = nil, want a traversal")
+				}
+				got, err := driver.TranslateWhereValidationForTest(traversal)
+				if err != nil {
+					t.Fatalf("translate: %v", err)
+				}
 				if got != test.wantGremlin {
 					t.Errorf("BuildQuery() = %s, want %s", got, test.wantGremlin)
 				}
@@ -273,9 +279,16 @@ func TestWhereValidationTranslation(t *testing.T) {
 			}
 
 			// A query with an error must not build a traversal of the graph.
-			wantFail := "g.inject(0).fail('" + test.wantErrText + "')"
-			if got != wantFail {
-				t.Errorf("BuildQuery() = %s, want %s", got, wantFail)
+			if traversal := query.BuildQuery(); traversal != nil {
+				got, _ := driver.TranslateWhereValidationForTest(traversal)
+				t.Errorf("BuildQuery() = %s, want nil", got)
+			}
+			queryErr := query.Err()
+			if !errors.Is(queryErr, test.wantErr) {
+				t.Fatalf("Err() = %v, want errors.Is %v", queryErr, test.wantErr)
+			}
+			if queryErr.Error() != test.wantErrText {
+				t.Errorf("Err() = %q, want %q", queryErr.Error(), test.wantErrText)
 			}
 			_, findErr := query.Find()
 			if !errors.Is(findErr, test.wantErr) {
