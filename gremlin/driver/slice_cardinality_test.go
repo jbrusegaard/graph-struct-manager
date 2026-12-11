@@ -2,6 +2,7 @@ package driver_test
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -50,10 +51,27 @@ type sliceCardinalityBytes struct {
 
 func (v *sliceCardinalityBytes) Label() string { return "slice_bytes" }
 
+// sliceCardinalityAny has a field with the declared type any. A slice in it
+// is written like any other slice (a known limitation, see the README).
+type sliceCardinalityAny struct {
+	sliceCardinalityBase
+	Value any `gremlin:"value"`
+}
+
+func (v *sliceCardinalityAny) Label() string { return "slice_any" }
+
+type sliceCardinalityNested struct {
+	sliceCardinalityBase
+	Items []any `gremlin:"items"`
+}
+
+func (v *sliceCardinalityNested) Label() string { return "slice_nested" }
+
 // sliceCardinalityLoadVertex is the target of the load test.
 type sliceCardinalityLoadVertex struct {
-	Tags []string `gremlin:"tags"`
-	Data []byte   `gremlin:"data"`
+	Tags  []string `gremlin:"tags"`
+	Data  []byte   `gremlin:"data"`
+	Value any      `gremlin:"value"`
 }
 
 type sliceCardinalityWrite func(db *driver.GremlinDriver) error
@@ -89,7 +107,9 @@ func sliceCardinalityUpdatesOf[T any](properties map[string]any) sliceCardinalit
 // nil slices keep the traversal from main.
 func TestSliceCardinalityWritePaths(t *testing.T) {
 	tags := []string{"x", "y"}
+	oneTag := []string{"x"}
 	data := []byte{1, 2}
+	nested := []any{[]any{1, 2}}
 	tests := []struct {
 		name  string
 		mode  driver.DatabaseDriver
@@ -409,6 +429,154 @@ func TestSliceCardinalityWritePaths(t *testing.T) {
 			),
 			want: "g.V('v1').hasLabel('slice_bytes').sideEffect(properties('data').drop())",
 		},
+		// Default mode: a one-element slice in a slice field is one list property.
+		{
+			name:  "one-element slice",
+			mode:  driver.Gremlin,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityTags{Tags: oneTag}),
+			want:  "g.addV('slice_tags').property(list,'tags','x').id()",
+		},
+		{
+			name:  "one-element slice",
+			mode:  driver.Gremlin,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityTags{Tags: oneTag}),
+			want: "g.V('v1').hasLabel('slice_tags').sideEffect(properties('tags').drop())" +
+				".property(list,'tags','x')",
+		},
+		{
+			name:  "one-element slice",
+			mode:  driver.Gremlin,
+			op:    "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityTags](map[string]any{"tags": oneTag}),
+			want: "g.V('v1').hasLabel('slice_tags').sideEffect(properties('tags').drop())" +
+				".property(list,'tags','x')",
+		},
+		// Default mode: known limitation. A slice in an any field is written per element. One element then loads back as a single value.
+		{
+			name:  "slice in any field",
+			mode:  driver.Gremlin,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityAny{Value: oneTag}),
+			want:  "g.addV('slice_any').property(list,'value','x').id()",
+		},
+		{
+			name:  "slice in any field",
+			mode:  driver.Gremlin,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityAny{Value: oneTag}),
+			want: "g.V('v1').hasLabel('slice_any').sideEffect(properties('value').drop())" +
+				".property(list,'value','x')",
+		},
+		{
+			name:  "slice in any field",
+			mode:  driver.Gremlin,
+			op:    "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityAny](map[string]any{"value": oneTag}),
+			want: "g.V('v1').hasLabel('slice_any').sideEffect(properties('value').drop())" +
+				".property(list,'value','x')",
+		},
+		// Default mode: a slice of lists is one single property, as main wrote on Create and Save. Updates now writes the same (main wrote one list property per element).
+		{
+			name:  "nested slice",
+			mode:  driver.Gremlin,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityNested{Items: nested}),
+			want:  "g.addV('slice_nested').property(single,'items',[[1,2]]).id()",
+		},
+		{
+			name:  "nested slice",
+			mode:  driver.Gremlin,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityNested{Items: nested}),
+			want: "g.V('v1').hasLabel('slice_nested').sideEffect(properties('items').drop())" +
+				".property(single,'items',[[1,2]])",
+		},
+		{
+			name: "nested slice",
+			mode: driver.Gremlin,
+			op:   "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityNested](
+				map[string]any{"items": nested},
+			),
+			want: "g.V('v1').hasLabel('slice_nested').sideEffect(properties('items').drop())" +
+				".property(single,'items',[[1,2]])",
+		},
+		// Neptune: a one-element slice in a slice field is one set property.
+		{
+			name:  "one-element slice",
+			mode:  driver.Neptune,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityTags{Tags: oneTag}),
+			want:  "g.addV('slice_tags').property(set,'tags','x').id()",
+		},
+		{
+			name:  "one-element slice",
+			mode:  driver.Neptune,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityTags{Tags: oneTag}),
+			want: "g.V('v1').hasLabel('slice_tags').sideEffect(properties('tags').drop())" +
+				".property(set,'tags','x')",
+		},
+		{
+			name:  "one-element slice",
+			mode:  driver.Neptune,
+			op:    "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityTags](map[string]any{"tags": oneTag}),
+			want: "g.V('v1').hasLabel('slice_tags').sideEffect(properties('tags').drop())" +
+				".property(set,'tags','x')",
+		},
+		// Neptune: known limitation. A slice in an any field is written per element. One element then loads back as a single value.
+		{
+			name:  "slice in any field",
+			mode:  driver.Neptune,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityAny{Value: oneTag}),
+			want:  "g.addV('slice_any').property(set,'value','x').id()",
+		},
+		{
+			name:  "slice in any field",
+			mode:  driver.Neptune,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityAny{Value: oneTag}),
+			want: "g.V('v1').hasLabel('slice_any').sideEffect(properties('value').drop())" +
+				".property(set,'value','x')",
+		},
+		{
+			name:  "slice in any field",
+			mode:  driver.Neptune,
+			op:    "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityAny](map[string]any{"value": oneTag}),
+			want: "g.V('v1').hasLabel('slice_any').sideEffect(properties('value').drop())" +
+				".property(set,'value','x')",
+		},
+		// Neptune: a slice of lists is one set property per element, as on main.
+		{
+			name:  "nested slice",
+			mode:  driver.Neptune,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityNested{Items: nested}),
+			want:  "g.addV('slice_nested').property(set,'items',[1,2]).id()",
+		},
+		{
+			name:  "nested slice",
+			mode:  driver.Neptune,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityNested{Items: nested}),
+			want: "g.V('v1').hasLabel('slice_nested').sideEffect(properties('items').drop())" +
+				".property(set,'items',[1,2])",
+		},
+		{
+			name: "nested slice",
+			mode: driver.Neptune,
+			op:   "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityNested](
+				map[string]any{"items": nested},
+			),
+			want: "g.V('v1').hasLabel('slice_nested').sideEffect(properties('items').drop())" +
+				".property(set,'items',[1,2])",
+		},
 	}
 
 	for _, test := range tests {
@@ -436,10 +604,11 @@ func TestSliceCardinalityWritePaths(t *testing.T) {
 //     its list, because the by() step unfolds the one-entry outer list.
 func TestSliceCardinalityLoadsBothShapes(t *testing.T) {
 	tests := []struct {
-		name     string
-		data     map[any]any
-		wantTags []string
-		wantData []byte
+		name      string
+		data      map[any]any
+		wantTags  []string
+		wantData  []byte
+		wantValue any
 	}{
 		{
 			name:     "per-element properties or old list-valued property",
@@ -447,9 +616,15 @@ func TestSliceCardinalityLoadsBothShapes(t *testing.T) {
 			wantTags: []string{"x", "y"},
 		},
 		{
-			name:     "one per-element property",
+			name:     "one per-element property in a slice field",
 			data:     map[any]any{"tags": "x"},
 			wantTags: []string{"x"},
+		},
+		{
+			// Known limitation: the any field cannot restore the slice.
+			name:      "one per-element property in an any field",
+			data:      map[any]any{"value": "x"},
+			wantValue: "x",
 		},
 		{
 			name:     "byte slice as a list of bytes",
@@ -474,6 +649,9 @@ func TestSliceCardinalityLoadsBothShapes(t *testing.T) {
 			}
 			if !reflect.DeepEqual(v.Data, test.wantData) {
 				t.Errorf("Data = %#v, want %#v", v.Data, test.wantData)
+			}
+			if !reflect.DeepEqual(v.Value, test.wantValue) {
+				t.Errorf("Value = %#v, want %#v", v.Value, test.wantValue)
 			}
 		})
 	}
@@ -502,6 +680,17 @@ func TestSliceCardinalityWhereMatchesElementIntegration(t *testing.T) {
 		return len(found)
 	}
 
+	// loadListTest reads the vertex back into the struct. The order of the
+	// elements is not part of this check, so the result is sorted.
+	loadListTest := func(t *testing.T, id any) []string {
+		t.Helper()
+		loaded, loadErr := driver.Model[testVertexForUtils](db).ID(id)
+		if loadErr != nil {
+			t.Fatalf("load vertex %v: %v", id, loadErr)
+		}
+		return slices.Sorted(slices.Values(loaded.ListTest))
+	}
+
 	model := &testVertexForUtils{Name: "slice-card", ListTest: []string{"a", "b"}}
 	if err = driver.Create(db, model); err != nil {
 		t.Fatal(err)
@@ -509,10 +698,17 @@ func TestSliceCardinalityWhereMatchesElementIntegration(t *testing.T) {
 	if got := countWithElement(t, "a"); got != 1 {
 		t.Errorf("after Create: %d vertices with listTest=a, want 1", got)
 	}
+	if got := loadListTest(t, model.ID); !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("after Create: loaded listTest %v, want [a b]", got)
+	}
 
-	model.ListTest = []string{"c", "d"}
+	// One element checks that the unfold on load still gives a slice.
+	model.ListTest = []string{"c"}
 	if err = driver.Save(db, model); err != nil {
 		t.Fatal(err)
+	}
+	if got := loadListTest(t, model.ID); !slices.Equal(got, []string{"c"}) {
+		t.Errorf("after Save: loaded listTest %v, want [c]", got)
 	}
 	if got := countWithElement(t, "c"); got != 1 {
 		t.Errorf("after Save: %d vertices with listTest=c, want 1", got)

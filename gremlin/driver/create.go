@@ -150,6 +150,11 @@ func handlePropertyUpdate(
 // written as one single-cardinality property, as Save did before. One property
 // per byte would cost one vertex property for each byte. For Neptune, each
 // byte is written with set cardinality, as before.
+//
+// In the default mode, a slice that has a slice or an array as an element is
+// written as one single-cardinality property, as before. Find unfolds a
+// property that has one value, so a per-element write of one nested list would
+// load back without the outer list.
 func appendVertexProperty(
 	dbDriver DatabaseDriver, query *gremlingo.GraphTraversal, key string, value any,
 ) *gremlingo.GraphTraversal {
@@ -177,5 +182,20 @@ func writesPerElement(dbDriver DatabaseDriver, rv reflect.Value) bool {
 	if dbDriver == Neptune {
 		return true
 	}
-	return rv.Len() > 0 && rv.Type().Elem().Kind() != reflect.Uint8
+	return rv.Len() > 0 && rv.Type().Elem().Kind() != reflect.Uint8 && !hasListElement(rv)
+}
+
+// hasListElement reports whether an element of the slice rv is a slice or an
+// array. Interface elements are unwrapped first, so []any{[]any{1, 2}} counts.
+func hasListElement(rv reflect.Value) bool {
+	for i := range rv.Len() {
+		elem := rv.Index(i)
+		for elem.Kind() == reflect.Interface && !elem.IsNil() {
+			elem = elem.Elem()
+		}
+		if kind := elem.Kind(); kind == reflect.Slice || kind == reflect.Array {
+			return true
+		}
+	}
+	return false
 }

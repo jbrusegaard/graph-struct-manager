@@ -447,7 +447,8 @@ func (q *Query[T]) ID(id any) (T, error) {
 // Update updates a property of the struct
 // NOTE: Non-empty slices are written as one property per element, with
 // Cardinality.List (Cardinality.Set for Neptune), the same as Save. An empty
-// slice drops the property. A []byte is one single value in the default mode
+// slice drops the property. In the default mode, a []byte or a slice of
+// lists is one single value
 // NOTE: Maps will be updated as Cardinality.Set with keys as the value of the property
 func (q *Query[T]) Update(propertyName string, value any) error {
 	return q.Updates(map[string]any{propertyName: value})
@@ -459,7 +460,8 @@ func (q *Query[T]) Update(propertyName string, value any) error {
 // the gremlin struct tags on T.
 // NOTE: Non-empty slices are written as one property per element, with
 // Cardinality.List (Cardinality.Set for Neptune), the same as Save. An empty
-// slice drops the property. A []byte is one single value in the default mode
+// slice drops the property. In the default mode, a []byte or a slice of
+// lists is one single value
 // NOTE: values implementing gsmtypes.SerializerType are serialized before
 // being written
 // NOTE: the model's last-modified property (last_modified by default) is

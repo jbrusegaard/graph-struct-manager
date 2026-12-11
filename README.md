@@ -605,7 +605,16 @@ Empty and nil slices are stored as before. With `driver.Gremlin`, `Save` stores 
 
 A `[]byte` field is binary data: `driver.Gremlin` stores it as one single-cardinality property, and `driver.Neptune` stores one set property per byte.
 
-In earlier releases, `Save` and `Create` with `driver.Gremlin` stored a slice as one property that holds the whole list. This data still loads. `Where` on one element can fail to match such a vertex until the next `Save` of that vertex.
+With `driver.Gremlin`, a slice that has a slice or an array as an element (for example `[]any{[]any{1, 2}}`) is stored as one single-cardinality property with the whole list. One property per element cannot keep the nesting when it loads.
+
+Queries on per-element slices (not verified on a server):
+
+- Compare one element: `Where("tags", comparator.EQ, "x")`. `Where("tags", comparator.EQ, []string{"x", "y"})` does not match a vertex that `Create` or `Save` wrote with `driver.Gremlin`.
+- `RawQuery.Next` uses `elementMap`, which returns one value for a multi-valued property. It shows one element of the slice. This was already true for `driver.Neptune` and for data that `Update` wrote.
+
+Known limitation: a slice in a field with the declared type `any` is stored per element like any other slice. A one-element slice then loads back as a single value, not as a slice. Use a field with a slice type. This was already true for `driver.Neptune` and for `Update` with `driver.Gremlin`. It is new for `Create` and `Save` with `driver.Gremlin`.
+
+In earlier releases, `Save` and `Create` with `driver.Gremlin` stored a slice as one property that holds the whole list. This data still loads. `Where` on one element can fail to match such a vertex. The next `Save` of the vertex, or an `Update` of that field, writes the new shape.
 
 **Example:**
 
