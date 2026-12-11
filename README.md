@@ -363,7 +363,7 @@ type SubscribesTo struct {
 
 ### Creating Edges
 
-`CreateEdge` creates an edge between two vertices. The `from` and `to` endpoints can be GSM vertex structs (their IDs are used) or raw vertex IDs:
+`CreateEdge` creates an edge between two vertices. An endpoint is either a GSM vertex struct, by pointer or by value (its ID is used), or a raw vertex ID: a string, an integer, a named string or integer type, a `uuid.UUID`, or a pointer to one of these. A nil pointer, a vertex without an ID, or any other struct is an error (`*gremlingo.Vertex`, `*big.Int` and `gremlingo.Binding` are also accepted as raw IDs):
 
 ```go
 person := Person{Name: "alice"}
@@ -373,6 +373,8 @@ _ = driver.Create(db, &topic)
 
 sub := SubscribesTo{Weight: 1.5}
 err := driver.CreateEdge(db, &sub, &person, &topic)   // person -[subscribes_to]-> topic
+// or with the vertices by value:
+err = driver.CreateEdge(db, &sub, person, topic)
 // or with raw IDs:
 err = driver.CreateEdge(db, &sub, person.ID, topic.ID)
 ```
@@ -422,7 +424,7 @@ err = driver.Edge[SubscribesTo](db).
 
 ### Querying a Vertex's Edges
 
-Use `From` and `To` to query the edges attached to a specific vertex. Both accept a GSM vertex struct (its ID is used) or a raw vertex ID, and both start the traversal at that vertex (`g.V(id).OutE()` / `g.V(id).InE()`) instead of scanning every edge, so they are also the fast way to run these queries:
+Use `From` and `To` to query the edges attached to a specific vertex. An endpoint is either a GSM vertex struct, by pointer or by value (its ID is used), or a raw vertex ID: a string, an integer, a named string or integer type, a `uuid.UUID`, or a pointer to one of these. A nil pointer, a vertex without an ID, or any other struct is an error (`*gremlingo.Vertex`, `*big.Int` and `gremlingo.Binding` are also accepted as raw IDs). Both start the traversal at that vertex (`g.V(id).OutE()` / `g.V(id).InE()`) instead of scanning every edge, so they are also the fast way to run these queries:
 
 ```go
 // All subscriptions leaving a person
