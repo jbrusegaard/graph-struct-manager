@@ -14,6 +14,9 @@ var ErrContainsNotStringWhereValidationForTest = errContainsNotString
 // ErrNilTraversalWhereValidationForTest exposes errNilTraversal.
 var ErrNilTraversalWhereValidationForTest = errNilTraversal
 
+// ErrNilPointerValueWhereValidationForTest exposes errNilPointerValue.
+var ErrNilPointerValueWhereValidationForTest = errNilPointerValue
+
 // NewOfflineDriverWhereValidationForTest returns a driver without a remote
 // connection. Debug is on, so the logger records each traversal that a
 // terminal method is about to send.

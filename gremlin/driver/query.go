@@ -63,6 +63,7 @@ var (
 	errUnsupportedOperator = errors.New("unsupported operator")
 	errContainsNotString   = errors.New("value must be a string")
 	errNilTraversal        = errors.New("traversal is nil")
+	errNilPointerValue     = errors.New("value must not be a nil pointer")
 )
 
 // containsText returns the text for a CONTAINS condition. It accepts a string,
@@ -74,6 +75,15 @@ func containsText(value any) (string, error) {
 			return "", fmt.Errorf("%w, got a nil %T", errContainsNotString, value)
 		}
 		rv = rv.Elem()
+	}
+	if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+		// A common mistake is CONTAINS to find an element of a slice field.
+		// GSM stores a slice field as a multi-valued property. A has step
+		// with EQ matches the element if one of the values is equal.
+		return "", fmt.Errorf(
+			"%w, got %T; to match an element of a slice field, use comparator.EQ",
+			errContainsNotString, value,
+		)
 	}
 	if rv.Kind() != reflect.String {
 		return "", fmt.Errorf("%w, got %T", errContainsNotString, value)
@@ -116,10 +126,15 @@ func conditionPredicate(operator comparator.Comparator, value any) (any, bool, e
 			return nil, false, err
 		}
 		return gremlingo.TextP.Containing(text), false, nil
-	case comparator.IN:
-		return gremlingo.P.Within(conditionValues(value)), false, nil
-	case comparator.WITHOUT:
-		return gremlingo.P.Without(conditionValues(value)), false, nil
+	case comparator.IN, comparator.WITHOUT:
+		values, err := conditionValues(value)
+		if err != nil {
+			return nil, false, err
+		}
+		if operator == comparator.WITHOUT {
+			return gremlingo.P.Without(values), false, nil
+		}
+		return gremlingo.P.Within(values), false, nil
 	default:
 		return nil, false, errUnsupportedOperator
 	}
@@ -127,17 +142,29 @@ func conditionPredicate(operator comparator.Comparator, value any) (any, bool, e
 
 // conditionValues converts a slice value to []any for P.Within and
 // P.Without. A value that is not a slice becomes a list with one item.
-func conditionValues(value any) []any {
+// A non-nil pointer is followed, the same as in containsText, because
+// gremlin-go cannot serialize a pointer. A nil pointer is an error.
+func conditionValues(value any) ([]any, error) {
 	var sliceValue []any
 	rv := reflect.ValueOf(value)
-	if rv.IsValid() && rv.Kind() == reflect.Slice {
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return nil, fmt.Errorf("%w, got a nil %T", errNilPointerValue, value)
+		}
+		rv = rv.Elem()
+	}
+	switch {
+	case rv.Kind() == reflect.Slice:
 		for i := range rv.Len() {
 			sliceValue = append(sliceValue, rv.Index(i).Interface())
 		}
-	} else {
+	case rv.IsValid():
+		sliceValue = append(sliceValue, rv.Interface())
+	default:
+		// An untyped nil stays a list with one nil item, as before.
 		sliceValue = append(sliceValue, value)
 	}
-	return sliceValue
+	return sliceValue, nil
 }
 
 type OrderCondition struct {

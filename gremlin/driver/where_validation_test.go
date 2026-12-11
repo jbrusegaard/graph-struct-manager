@@ -205,6 +205,22 @@ func TestWhereValidationTranslation(t *testing.T) {
 			wantGremlin: "g.V().hasLabel('user').has('age',without([1,2]))",
 		},
 		{
+			name: "IN with a pointer to a slice",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				names := []string{"a", "b"}
+				return driver.Model[whereValidationUser](db).Where("name", comparator.IN, &names)
+			},
+			wantGremlin: "g.V().hasLabel('user').has('name',within(['a','b']))",
+		},
+		{
+			name: "WITHOUT with a pointer to a slice",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				ages := []int{1, 2}
+				return driver.Model[whereValidationUser](db).Where("age", comparator.WITHOUT, &ages)
+			},
+			wantGremlin: "g.V().hasLabel('user').has('age',without([1,2]))",
+		},
+		{
 			name: "IN captures the slice when Where is called",
 			build: func(db *driver.GremlinDriver) whereValidationQuery {
 				names := []string{"a", "b"}
@@ -277,6 +293,34 @@ func TestWhereValidationTranslation(t *testing.T) {
 			},
 			wantErr:     driver.ErrContainsNotStringWhereValidationForTest,
 			wantErrText: `where name: operator "contains": value must be a string, got a nil *string`,
+		},
+		{
+			name: "CONTAINS with a slice",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				return driver.Model[whereValidationUser](db).
+					Where("tags", comparator.CONTAINS, []string{"a"})
+			},
+			wantErr: driver.ErrContainsNotStringWhereValidationForTest,
+			wantErrText: `where tags: operator "contains": value must be a string, got []string; ` +
+				`to match an element of a slice field, use comparator.EQ`,
+		},
+		{
+			name: "IN with a nil pointer to a slice",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				var names *[]string
+				return driver.Model[whereValidationUser](db).Where("name", comparator.IN, names)
+			},
+			wantErr:     driver.ErrNilPointerValueWhereValidationForTest,
+			wantErrText: `where name: operator "in": value must not be a nil pointer, got a nil *[]string`,
+		},
+		{
+			name: "WITHOUT with a nil pointer to a slice",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				var ages *[]int
+				return driver.Model[whereValidationUser](db).Where("age", comparator.WITHOUT, ages)
+			},
+			wantErr:     driver.ErrNilPointerValueWhereValidationForTest,
+			wantErrText: `where age: operator "without": value must not be a nil pointer, got a nil *[]int`,
 		},
 		{
 			name: "unknown operator ==",
