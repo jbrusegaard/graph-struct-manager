@@ -779,8 +779,12 @@ func (q *Query[T]) Err() error {
 // BuildQuery constructs the Gremlin traversal from the query conditions.
 // BuildQuery returns nil if Err() is not nil. Check Err() first.
 func (q *Query[T]) BuildQuery() *gremlingo.GraphTraversal {
-	// A traversal without the rejected condition would match more elements
-	// than the caller asked for. Thus no traversal is better.
+	// A builder call that fails adds no condition to the query. If BuildQuery
+	// built the traversal anyway, the traversal would not have that filter.
+	// Example: Where("age", "bad-op", 5) on a query for users would give
+	// g.V().hasLabel('user'), which matches all users. A caller who runs that
+	// traversal, for example with Drop(), changes elements that the query
+	// did not select. A nil result cannot be run by mistake.
 	if q.err != nil {
 		return nil
 	}
