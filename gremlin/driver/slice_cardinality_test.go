@@ -7,6 +7,7 @@ import (
 	"time"
 
 	gremlingo "github.com/apache/tinkerpop/gremlin-go/v3/driver"
+	"github.com/google/uuid"
 	"github.com/jbrusegaard/graph-struct-manager/comparator"
 	"github.com/jbrusegaard/graph-struct-manager/gremlin/driver"
 	"github.com/jbrusegaard/graph-struct-manager/gsmtypes"
@@ -67,6 +68,15 @@ type sliceCardinalityNested struct {
 
 func (v *sliceCardinalityNested) Label() string { return "slice_nested" }
 
+// sliceCardinalityUUIDs has a slice of UUIDs. A uuid.UUID is an array, but
+// gremlin-go writes it as one value, so the slice is written per element.
+type sliceCardinalityUUIDs struct {
+	sliceCardinalityBase
+	IDs []uuid.UUID `gremlin:"ids"`
+}
+
+func (v *sliceCardinalityUUIDs) Label() string { return "slice_uuids" }
+
 // sliceCardinalityLoadVertex is the target of the load test.
 type sliceCardinalityLoadVertex struct {
 	Tags  []string `gremlin:"tags"`
@@ -110,6 +120,10 @@ func TestSliceCardinalityWritePaths(t *testing.T) {
 	oneTag := []string{"x"}
 	data := []byte{1, 2}
 	nested := []any{[]any{1, 2}}
+	uuid1 := uuid.MustParse("00000000-0000-0000-0000-000000000001")
+	uuid2 := uuid.MustParse("00000000-0000-0000-0000-000000000002")
+	uuids := []uuid.UUID{uuid1, uuid2}
+	oneUUID := []uuid.UUID{uuid1}
 	tests := []struct {
 		name  string
 		mode  driver.DatabaseDriver
@@ -576,6 +590,102 @@ func TestSliceCardinalityWritePaths(t *testing.T) {
 			),
 			want: "g.V('v1').hasLabel('slice_nested').sideEffect(properties('items').drop())" +
 				".property(set,'items',[1,2])",
+		},
+		// Default mode: a slice of UUIDs is one list property per UUID. gremlin-go writes a UUID as one value.
+		{
+			name:  "uuid slice",
+			mode:  driver.Gremlin,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityUUIDs{IDs: uuids}),
+			want: "g.addV('slice_uuids').property(list,'ids',00000000-0000-0000-0000-000000000001)" +
+				".property(list,'ids',00000000-0000-0000-0000-000000000002).id()",
+		},
+		{
+			name:  "uuid slice",
+			mode:  driver.Gremlin,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityUUIDs{IDs: uuids}),
+			want: "g.V('v1').hasLabel('slice_uuids').sideEffect(properties('ids').drop())" +
+				".property(list,'ids',00000000-0000-0000-0000-000000000001).property(list,'ids',00000000-0000-0000-0000-000000000002)",
+		},
+		{
+			name:  "uuid slice",
+			mode:  driver.Gremlin,
+			op:    "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityUUIDs](map[string]any{"ids": uuids}),
+			want: "g.V('v1').hasLabel('slice_uuids').sideEffect(properties('ids').drop())" +
+				".property(list,'ids',00000000-0000-0000-0000-000000000001).property(list,'ids',00000000-0000-0000-0000-000000000002)",
+		},
+		{
+			name:  "one-element uuid slice",
+			mode:  driver.Gremlin,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityUUIDs{IDs: oneUUID}),
+			want:  "g.addV('slice_uuids').property(list,'ids',00000000-0000-0000-0000-000000000001).id()",
+		},
+		{
+			name:  "one-element uuid slice",
+			mode:  driver.Gremlin,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityUUIDs{IDs: oneUUID}),
+			want: "g.V('v1').hasLabel('slice_uuids').sideEffect(properties('ids').drop())" +
+				".property(list,'ids',00000000-0000-0000-0000-000000000001)",
+		},
+		{
+			name:  "one-element uuid slice",
+			mode:  driver.Gremlin,
+			op:    "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityUUIDs](map[string]any{"ids": oneUUID}),
+			want: "g.V('v1').hasLabel('slice_uuids').sideEffect(properties('ids').drop())" +
+				".property(list,'ids',00000000-0000-0000-0000-000000000001)",
+		},
+		// Neptune: a slice of UUIDs is one set property per UUID. gremlin-go writes a UUID as one value.
+		{
+			name:  "uuid slice",
+			mode:  driver.Neptune,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityUUIDs{IDs: uuids}),
+			want: "g.addV('slice_uuids').property(set,'ids',00000000-0000-0000-0000-000000000001)" +
+				".property(set,'ids',00000000-0000-0000-0000-000000000002).id()",
+		},
+		{
+			name:  "uuid slice",
+			mode:  driver.Neptune,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityUUIDs{IDs: uuids}),
+			want: "g.V('v1').hasLabel('slice_uuids').sideEffect(properties('ids').drop())" +
+				".property(set,'ids',00000000-0000-0000-0000-000000000001).property(set,'ids',00000000-0000-0000-0000-000000000002)",
+		},
+		{
+			name:  "uuid slice",
+			mode:  driver.Neptune,
+			op:    "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityUUIDs](map[string]any{"ids": uuids}),
+			want: "g.V('v1').hasLabel('slice_uuids').sideEffect(properties('ids').drop())" +
+				".property(set,'ids',00000000-0000-0000-0000-000000000001).property(set,'ids',00000000-0000-0000-0000-000000000002)",
+		},
+		{
+			name:  "one-element uuid slice",
+			mode:  driver.Neptune,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityUUIDs{IDs: oneUUID}),
+			want:  "g.addV('slice_uuids').property(set,'ids',00000000-0000-0000-0000-000000000001).id()",
+		},
+		{
+			name:  "one-element uuid slice",
+			mode:  driver.Neptune,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityUUIDs{IDs: oneUUID}),
+			want: "g.V('v1').hasLabel('slice_uuids').sideEffect(properties('ids').drop())" +
+				".property(set,'ids',00000000-0000-0000-0000-000000000001)",
+		},
+		{
+			name:  "one-element uuid slice",
+			mode:  driver.Neptune,
+			op:    "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityUUIDs](map[string]any{"ids": oneUUID}),
+			want: "g.V('v1').hasLabel('slice_uuids').sideEffect(properties('ids').drop())" +
+				".property(set,'ids',00000000-0000-0000-0000-000000000001)",
 		},
 	}
 

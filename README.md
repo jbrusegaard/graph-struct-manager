@@ -605,7 +605,7 @@ Empty and nil slices are stored as before. With `driver.Gremlin`, `Save` stores 
 
 A `[]byte` field is binary data: `driver.Gremlin` stores it as one single-cardinality property, and `driver.Neptune` stores one set property per byte.
 
-With `driver.Gremlin`, a slice that has a slice or an array as an element (for example `[]any{[]any{1, 2}}`) is stored as one single-cardinality property with the whole list. One property per element cannot keep the nesting when it loads.
+With `driver.Gremlin`, a slice that has a slice or an array as an element (for example `[]any{[]any{1, 2}}`) is stored as one single-cardinality property with the whole list. One property per element cannot keep the nesting when it loads. A `uuid.UUID` is an array, but it is one value: a slice of UUIDs is stored per element.
 
 Queries on per-element slices (not verified on a server):
 

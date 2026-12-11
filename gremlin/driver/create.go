@@ -8,6 +8,7 @@ import (
 	"time"
 
 	gremlingo "github.com/apache/tinkerpop/gremlin-go/v3/driver"
+	"github.com/google/uuid"
 	"github.com/jbrusegaard/graph-struct-manager/gsmtypes"
 )
 
@@ -187,11 +188,17 @@ func writesPerElement(dbDriver DatabaseDriver, rv reflect.Value) bool {
 
 // hasListElement reports whether an element of the slice rv is a slice or an
 // array. Interface elements are unwrapped first, so []any{[]any{1, 2}} counts.
+// A uuid.UUID is a [16]byte, but gremlin-go writes it as one UUID value, not
+// as a list. It is the only array or slice type that gremlin-go writes as a
+// scalar, so a []uuid.UUID is still written per element.
 func hasListElement(rv reflect.Value) bool {
 	for i := range rv.Len() {
 		elem := rv.Index(i)
 		for elem.Kind() == reflect.Interface && !elem.IsNil() {
 			elem = elem.Elem()
+		}
+		if elem.Type() == reflect.TypeFor[uuid.UUID]() {
+			continue
 		}
 		if kind := elem.Kind(); kind == reflect.Slice || kind == reflect.Array {
 			return true
