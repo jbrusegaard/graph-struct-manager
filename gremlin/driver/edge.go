@@ -3,6 +3,8 @@ package driver
 import (
 	"errors"
 	"fmt"
+	"math/big"
+	"reflect"
 	"time"
 
 	gremlingo "github.com/apache/tinkerpop/gremlin-go/v3/driver"
@@ -132,21 +134,82 @@ func updateEdge[E any](db *GremlinDriver, value *E) error {
 	return runAfterUpdateHook(db, value)
 }
 
-// resolveEndpointID resolves a CreateEdge/SaveEdge endpoint into a vertex ID.
-// GSM vertex structs contribute their ID; any other non-nil value is treated
-// as a raw vertex ID.
+// resolveEndpointID resolves a CreateEdge/SaveEdge or From/To endpoint into a
+// vertex ID. GSM vertex structs contribute their ID, by pointer or by value.
+// Other structs are rejected. Any other non-nil value is a raw vertex ID.
 func resolveEndpointID(endpoint any) (any, error) {
 	if endpoint == nil {
 		return nil, errors.New("endpoint is nil")
 	}
-	if vertex, ok := endpoint.(gsmtypes.VertexType); ok {
-		id := vertex.GetVertexID()
-		if id == nil {
-			return nil, errors.New("vertex has no id (was it created?)")
-		}
-		return id, nil
+	vertex, isVertex, err := endpointVertex(endpoint)
+	if err != nil {
+		return nil, err
 	}
-	return endpoint, nil
+	if !isVertex {
+		return endpoint, nil
+	}
+	id := vertex.GetVertexID()
+	if id == nil {
+		return nil, errors.New("vertex has no id (was it created?)")
+	}
+	return id, nil
+}
+
+var (
+	vertexInterfaceType = reflect.TypeFor[gsmtypes.VertexType]()
+	gremlinPackagePath  = reflect.TypeFor[gremlingo.Vertex]().PkgPath()
+	bigIntPointerType   = reflect.TypeFor[*big.Int]()
+)
+
+// endpointVertex returns the GSM vertex in endpoint and true. It returns false
+// when endpoint is a raw vertex ID, and an error for a value that is neither.
+func endpointVertex(endpoint any) (gsmtypes.VertexType, bool, error) {
+	value := reflect.ValueOf(endpoint)
+	// A nil pointer can never identify a vertex. The check comes first because
+	// the promoted GetVertexID of a nil vertex pointer panics.
+	if value.Kind() == reflect.Pointer && value.IsNil() {
+		return nil, false, fmt.Errorf("endpoint is a nil %s", value.Type())
+	}
+	if vertex, ok := endpoint.(gsmtypes.VertexType); ok {
+		return vertex, true, nil
+	}
+	// The gsmtypes.Vertex methods have pointer receivers, so a vertex struct
+	// passed by value does not implement VertexType. Read its ID through an
+	// addressable copy.
+	if reflect.PointerTo(value.Type()).Implements(vertexInterfaceType) {
+		addressable := reflect.New(value.Type())
+		addressable.Elem().Set(value)
+		vertex, ok := reflect.TypeAssert[gsmtypes.VertexType](addressable)
+		return vertex, ok, nil
+	}
+	if isStructValue(value) && !isGremlinIDStruct(value.Type()) {
+		return nil, false, fmt.Errorf(
+			"endpoint of type %s is not a GSM vertex and cannot be a vertex id",
+			value.Type(),
+		)
+	}
+	return nil, false, nil
+}
+
+// isStructValue reports whether value is a struct or a pointer to a struct.
+func isStructValue(value reflect.Value) bool {
+	if value.Kind() == reflect.Pointer {
+		return value.Elem().Kind() == reflect.Struct
+	}
+	return value.Kind() == reflect.Struct
+}
+
+// isGremlinIDStruct reports whether gremlin-go can send a struct of type t as a
+// V() argument. Gremlin accepts a vertex object (*gremlingo.Vertex) in place
+// of its ID, and gremlin-go writes *big.Int as a BigInteger ID.
+func isGremlinIDStruct(t reflect.Type) bool {
+	if t == bigIntPointerType {
+		return true
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t.PkgPath() == gremlinPackagePath
 }
 
 // applyEdgeProperties appends Property steps for edge properties. Edge

@@ -363,7 +363,7 @@ type SubscribesTo struct {
 
 ### Creating Edges
 
-`CreateEdge` creates an edge between two vertices. The `from` and `to` endpoints can be GSM vertex structs (their IDs are used) or raw vertex IDs:
+`CreateEdge` creates an edge between two vertices. The `from` and `to` endpoints can be GSM vertex structs (their IDs are used) or raw vertex IDs. A vertex struct can be passed by pointer or by value. Other structs and nil pointers are rejected with an error:
 
 ```go
 person := Person{Name: "alice"}
