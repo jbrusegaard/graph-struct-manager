@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 
+	"github.com/jbrusegaard/graph-struct-manager/gsmtypes"
 	appLogger "github.com/jbrusegaard/graph-struct-manager/log"
 )
 
@@ -37,6 +38,9 @@ type skippedProperty struct {
 	// kind groups the entries that differ only in the stored value, so
 	// that Find can log them once.
 	kind fitKind
+	// leftOut is true when Save leaves the field out, so that the stored
+	// value stays: a nil pointer field or a zero omitempty field.
+	leftOut bool
 }
 
 // fitKind is the kind of reason in a notFitError.
@@ -94,19 +98,73 @@ func (r *unloadReport) recordNarrowed(property, field string, discarded int) {
 	})
 }
 
-// recordSkipped adds a report entry when skipErr is not nil.
-func (r *unloadReport) recordSkipped(property, field string, skipErr error) {
-	if skipErr == nil {
-		return
+// recordSkipped adds a report entry for skipErr. leftOut tells whether Save
+// leaves the field out (see leftOutOfSave).
+func (r *unloadReport) recordSkipped(property, field string, skipErr error, leftOut bool) {
+	entry := skippedProperty{
+		Property: property,
+		Field:    field,
+		Reason:   skipErr.Error(),
+		leftOut:  leftOut,
 	}
-	entry := skippedProperty{Property: property, Field: field, Reason: skipErr.Error()}
 	if notFit, ok := errors.AsType[*notFitError](skipErr); ok {
 		entry.kind = notFit.kind
-		if notFit.stored != nil {
-			entry.StoredType = notFit.stored.String()
-		}
+		entry.StoredType = storedTypeName(notFit.stored)
 	}
 	r.skipped = append(r.skipped, entry)
+}
+
+// leftOutOfSave tells whether structToMap leaves field out, so that Save
+// keeps the stored value: a nil pointer field, or a zero omitempty field.
+func leftOutOfSave(fieldSchema *fieldSchema, field reflect.Value) bool {
+	if field.Kind() == reflect.Pointer && field.IsNil() {
+		return true
+	}
+	return fieldSchema.omitEmpty && field.IsZero()
+}
+
+// anyListType is the Go type of a Gremlin list in a result.
+var anyListType = reflect.TypeFor[[]any]()
+
+// storedTypeName names the stored type for a warning. A Gremlin list is
+// called "list", because "[]interface {}" is a Go detail.
+func storedTypeName(stored reflect.Type) string {
+	switch stored {
+	case nil:
+		return ""
+	case anyListType:
+		return "list"
+	default:
+		return stored.String()
+	}
+}
+
+// elementLabel names the loaded vertex or edge for a warning, for example
+// "vertex 7". It is empty when v has no ID.
+func elementLabel(v any) string {
+	var kind string
+	var id any
+	switch element := v.(type) {
+	case gsmtypes.VertexType:
+		kind, id = "vertex", element.GetVertexID()
+	case gsmtypes.EdgeType:
+		kind, id = "edge", element.GetEdgeID()
+	default:
+		return ""
+	}
+	if id == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s %v", kind, id)
+}
+
+// element returns the label of v when report has a warning that names it.
+// A report without such a warning returns "" and does not allocate.
+func (r *unloadReport) element(v any) string {
+	if len(r.skipped) == 0 && len(r.relatedErrors) == 0 {
+		return ""
+	}
+	return elementLabel(v)
 }
 
 // recordRelatedError adds a preloaded vertex at path that did not load.
@@ -134,19 +192,20 @@ func (r *unloadReport) addRelated(path string, related unloadReport) {
 }
 
 // logUnloadReport writes one warning for each entry of report. typeName is
-// the name of the struct type that the result was unloaded into. Take and ID
-// use it, because they load one row.
-func logUnloadReport(logger appLogger.Logger, typeName string, report unloadReport) {
-	logRowWarnings(logger, typeName, report)
+// the name of the struct type that the result was unloaded into, and element
+// is the label of the loaded vertex or edge, or "". Take and ID use it,
+// because they load one row.
+func logUnloadReport(logger appLogger.Logger, typeName, element string, report unloadReport) {
+	logRowWarnings(logger, typeName, element, report)
 	for _, entry := range report.skipped {
-		logSkipped(logger, typeName, entry, 1)
+		logSkipped(logger, typeName, element, entry, 1)
 	}
 }
 
 // logRowWarnings writes the warnings of report that Find writes for each
 // row: the narrowed properties and the preloaded vertices that did not load.
 // The narrowing warning has the same text and frequency as before.
-func logRowWarnings(logger appLogger.Logger, typeName string, report unloadReport) {
+func logRowWarnings(logger appLogger.Logger, typeName, element string, report unloadReport) {
 	for _, list := range [][]NarrowedProperty{report.narrowed, report.relatedNarrowed} {
 		for _, property := range list {
 			logger.Warnf(
@@ -160,25 +219,60 @@ func logRowWarnings(logger appLogger.Logger, typeName string, report unloadRepor
 			)
 		}
 	}
+	owner := typeName
+	if element != "" {
+		owner += " (" + element + ")"
+	}
 	for _, err := range report.relatedErrors {
-		logger.Warnf("preloaded vertex for %s was skipped: %v", typeName, err)
+		logger.Warnf("preloaded vertex for %s was skipped: %v", owner, err)
+	}
+}
+
+// skipConsequence tells what happens to a skipped value on the next Save,
+// and what the user can do.
+func skipConsequence(entry skippedProperty) string {
+	switch {
+	case entry.leftOut:
+		return "Save leaves the field out, so the stored value stays"
+	case entry.kind == fitElements:
+		return "the elements keep their zero value and a later Save writes them back; " +
+			"change the element type"
+	default:
+		return "the field keeps its zero value and a later Save writes it back; " +
+			"change the field type, or use a pointer or omitempty field"
 	}
 }
 
 // logSkipped writes the warning for a skipped value. rows is the number of
-// rows that skipped a value like entry; entry is the first of them.
-func logSkipped(logger appLogger.Logger, typeName string, entry skippedProperty, rows int) {
+// rows that skipped a value like entry. entry is the first of them, and
+// element is the label of its vertex or edge, or "".
+func logSkipped(
+	logger appLogger.Logger,
+	typeName, element string,
+	entry skippedProperty,
+	rows int,
+) {
 	if rows == 1 {
+		of := ""
+		if element != "" {
+			of = " of " + element
+		}
 		logger.Warnf(
-			"gremlin property %q stored as %s does not fit field %s.%s and was skipped: %s",
-			entry.Property, entry.StoredType, typeName, entry.Field, entry.Reason,
+			"gremlin property %q stored as %s does not fit field %s.%s%s and was skipped: %s; %s",
+			entry.Property, entry.StoredType, typeName, entry.Field, of, entry.Reason,
+			skipConsequence(entry),
 		)
 		return
 	}
+	first := entry.Reason
+	if element != "" {
+		first = element + ": " + first
+	}
 	logger.Warnf(
 		"gremlin property %q stored as %s does not fit field %s.%s and was skipped "+
-			"in %d rows; first: %s",
-		entry.Property, entry.StoredType, typeName, entry.Field, rows, entry.Reason,
+			"in %d rows; first: %s; %s",
+		entry.Property, entry.StoredType, typeName, entry.Field, rows, first,
+		skipConsequence(entry),
 	)
 }
 
@@ -190,10 +284,12 @@ type skipKey struct {
 	kind       fitKind
 }
 
-// skipCount is the first skipped value of a skipKey and its number of rows.
+// skipCount is the first skipped value of a skipKey, the label of its vertex
+// or edge, and the number of rows.
 type skipCount struct {
-	first skippedProperty
-	rows  int
+	first   skippedProperty
+	element string
+	rows    int
 }
 
 // skipSummary counts the skipped values across the rows of one Find call.
@@ -205,7 +301,9 @@ type skipSummary struct {
 	counts map[skipKey]*skipCount
 }
 
-func (s *skipSummary) add(entries []skippedProperty) {
+// add counts the skipped values of one row. element is the label of the
+// vertex or edge of the row.
+func (s *skipSummary) add(entries []skippedProperty, element string) {
 	for _, entry := range entries {
 		key := skipKey{
 			property:   entry.Property,
@@ -220,7 +318,7 @@ func (s *skipSummary) add(entries []skippedProperty) {
 		if s.counts == nil {
 			s.counts = make(map[skipKey]*skipCount)
 		}
-		s.counts[key] = &skipCount{first: entry, rows: 1}
+		s.counts[key] = &skipCount{first: entry, element: element, rows: 1}
 		s.order = append(s.order, key)
 	}
 }
@@ -228,6 +326,6 @@ func (s *skipSummary) add(entries []skippedProperty) {
 func (s *skipSummary) log(logger appLogger.Logger, typeName string) {
 	for _, key := range s.order {
 		count := s.counts[key]
-		logSkipped(logger, typeName, count.first, count.rows)
+		logSkipped(logger, typeName, count.element, count.first, count.rows)
 	}
 }

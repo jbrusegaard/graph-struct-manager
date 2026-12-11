@@ -202,7 +202,11 @@ func unloadSchemaFields(
 		}
 		discarded, skipErr := setFieldFromValue(field, stringMap[selectedKey])
 		report.recordNarrowed(selectedKey, fieldSchema.goName, discarded)
-		report.recordSkipped(selectedKey, fieldSchema.goName, skipErr)
+		if skipErr != nil {
+			report.recordSkipped(
+				selectedKey, fieldSchema.goName, skipErr, leftOutOfSave(fieldSchema, field),
+			)
+		}
 	}
 	return report, nil
 }

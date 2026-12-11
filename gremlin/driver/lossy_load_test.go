@@ -10,6 +10,7 @@ import (
 
 	gremlingo "github.com/apache/tinkerpop/gremlin-go/v3/driver"
 	"github.com/jbrusegaard/graph-struct-manager/gremlin/driver"
+	"github.com/jbrusegaard/graph-struct-manager/gsmtypes"
 )
 
 type lossyLoadVertex struct {
@@ -77,7 +78,7 @@ func TestLossyLoadNumericFit(t *testing.T) {
 			[]any{int64(1), true, "x", nil, int64(-128)},
 			[]int8{1, 0, 0, 0, -128},
 			&skip{
-				"[]interface {}",
+				"list",
 				"element 1: cannot convert bool to int8; element 2: cannot convert string to int8",
 			},
 		},
@@ -298,7 +299,7 @@ func TestLossyLoadWarningsReachLogger(t *testing.T) {
 			`Friends[0]: deserialize property "broken" into field Broken: ` +
 			"deserialize into driver_test.lossyLoadFailingValue: bad stored value",
 		`gremlin property "age" stored as string does not fit field lossyLoadOwner.Best.Age ` +
-			"and was skipped: cannot convert string to int8",
+			"and was skipped: cannot convert string to int8" + lossyLoadWritesBack,
 	}
 	if !slices.Equal(logger.warns, want) {
 		t.Errorf("warnings =\n%q\nwant\n%q", logger.warns, want)
@@ -319,9 +320,9 @@ func TestLossyLoadOneWarningPerSliceProperty(t *testing.T) {
 		t.Errorf("I8s = %v, want [0 2 0]", v.I8s)
 	}
 	want := []string{
-		`gremlin property "i8s" stored as []interface {} does not fit field lossyLoadVertex.I8s ` +
+		`gremlin property "i8s" stored as list does not fit field lossyLoadVertex.I8s ` +
 			"and was skipped: element 0: cannot convert string to int8; " +
-			"element 2: cannot convert bool to int8",
+			"element 2: cannot convert bool to int8" + lossyLoadElementsWriteBack,
 	}
 	if !slices.Equal(logger.warns, want) {
 		t.Errorf("warnings =\n%q\nwant\n%q", logger.warns, want)
@@ -459,7 +460,8 @@ func TestLossyLoadFindAggregatesSkips(t *testing.T) {
 				`gremlin property "text" holds 2 values for single-valued field ` +
 					"lossyLoadVertex.Text; kept the first and discarded 1",
 				`gremlin property "i32" stored as string does not fit field lossyLoadVertex.I32 ` +
-					"and was skipped in 3 rows; first: cannot convert string to int32",
+					"and was skipped in 3 rows; first: cannot convert string to int32" +
+					lossyLoadWritesBack,
 			},
 		},
 		{
@@ -470,11 +472,12 @@ func TestLossyLoadFindAggregatesSkips(t *testing.T) {
 			},
 			[]string{
 				`gremlin property "i32" stored as string does not fit field lossyLoadVertex.I32 ` +
-					"and was skipped: cannot convert string to int32",
-				`gremlin property "i8s" stored as []interface {} does not fit field ` +
-					"lossyLoadVertex.I8s and was skipped: element 0: cannot convert bool to int8",
+					"and was skipped: cannot convert string to int32" + lossyLoadWritesBack,
+				`gremlin property "i8s" stored as list does not fit field ` +
+					"lossyLoadVertex.I8s and was skipped: element 0: cannot convert bool to int8" +
+					lossyLoadElementsWriteBack,
 				`gremlin property "i32" stored as bool does not fit field lossyLoadVertex.I32 ` +
-					"and was skipped: cannot convert bool to int32",
+					"and was skipped: cannot convert bool to int32" + lossyLoadWritesBack,
 			},
 		},
 	}
@@ -491,6 +494,169 @@ func TestLossyLoadFindAggregatesSkips(t *testing.T) {
 			}
 			if !slices.Equal(logger.warns, tc.want) {
 				t.Errorf("warnings =\n%q\nwant\n%q", logger.warns, tc.want)
+			}
+		})
+	}
+}
+
+// Find names the vertex of each row in the warning. The aggregated warning
+// names the vertex of the first affected row.
+func TestLossyLoadFindNamesElement(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		rows []map[any]any
+		want []string
+	}{
+		{
+			"FirstAffectedVertex",
+			[]map[any]any{
+				{"id": int64(6), "count": int64(1)},
+				{"id": int64(7), "count": "abc"},
+				{"id": int64(8), "count": "def"},
+			},
+			[]string{
+				`gremlin property "count" stored as string does not fit field ` +
+					"lossyLoadIDVertex.Count and was skipped in 2 rows; " +
+					"first: vertex 7: cannot convert string to int32" + lossyLoadWritesBack,
+			},
+		},
+		{
+			"OneRow",
+			[]map[any]any{
+				{"id": int64(9), "count": "abc"},
+				{"id": int64(10), "Best": []any{"text"}},
+			},
+			[]string{
+				"preloaded vertex for lossyLoadIDVertex (vertex 10) was skipped: " +
+					"load related vertex into field Best: related vertex is string, not a map",
+				`gremlin property "count" stored as string does not fit field ` +
+					"lossyLoadIDVertex.Count of vertex 9 and was skipped: " +
+					"cannot convert string to int32" + lossyLoadWritesBack,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			logger := &lossyLoadRecordingLogger{}
+			rows, err := driver.FindRowsForLossyLoadTest[lossyLoadIDVertex](logger, tc.rows)
+			if err != nil {
+				t.Fatalf("find returned error: %v", err)
+			}
+			if len(rows) != len(tc.rows) {
+				t.Errorf("got %d rows, want %d", len(rows), len(tc.rows))
+			}
+			if !slices.Equal(logger.warns, tc.want) {
+				t.Errorf("warnings =\n%q\nwant\n%q", logger.warns, tc.want)
+			}
+		})
+	}
+}
+
+// Expected endings of a skip warning. They tell what a later Save does and
+// what the user can change.
+const (
+	lossyLoadWritesBack = "; the field keeps its zero value and a later Save writes it back; " +
+		"change the field type, or use a pointer or omitempty field"
+	lossyLoadElementsWriteBack = "; the elements keep their zero value and a later Save " +
+		"writes them back; change the element type"
+	lossyLoadLeftOut = "; Save leaves the field out, so the stored value stays"
+)
+
+type lossyLoadIDVertex struct {
+	gsmtypes.Vertex
+	Count int32             `gremlin:"count"`
+	Opt   int32             `gremlin:"opt,omitempty"`
+	Ptr   *int32            `gremlin:"ptr"`
+	Tags  []int32           `gremlin:"tags"`
+	Best  *lossyLoadRelated `                        gremlinEdge:"best,out"`
+}
+
+type lossyLoadIDEdge struct {
+	gsmtypes.Edge
+	Weight int32 `gremlin:"weight"`
+}
+
+// Take and ID name the loaded vertex or edge in the warning, and tell what a
+// later Save does with the skipped field.
+func TestLossyLoadWarningTextTakeAndID(t *testing.T) {
+	t.Parallel()
+	vertex := func(data map[any]any) func(*lossyLoadRecordingLogger) error {
+		return func(logger *lossyLoadRecordingLogger) error {
+			_, err := driver.UnloadAndLogForLossyLoadTest[lossyLoadIDVertex](logger, data)
+			return err
+		}
+	}
+	cases := []struct {
+		name string
+		run  func(*lossyLoadRecordingLogger) error
+		want string
+	}{
+		{
+			"VertexID",
+			vertex(map[any]any{"id": int64(7), "count": "abc"}),
+			`gremlin property "count" stored as string does not fit field ` +
+				"lossyLoadIDVertex.Count of vertex 7 and was skipped: " +
+				"cannot convert string to int32" + lossyLoadWritesBack,
+		},
+		{
+			"EdgeID",
+			func(logger *lossyLoadRecordingLogger) error {
+				_, err := driver.UnloadAndLogForLossyLoadTest[lossyLoadIDEdge](
+					logger, map[any]any{"id": "e-9", "weight": "heavy"},
+				)
+				return err
+			},
+			`gremlin property "weight" stored as string does not fit field ` +
+				"lossyLoadIDEdge.Weight of edge e-9 and was skipped: " +
+				"cannot convert string to int32" + lossyLoadWritesBack,
+		},
+		{
+			"NoID",
+			vertex(map[any]any{"count": "abc"}),
+			`gremlin property "count" stored as string does not fit field ` +
+				"lossyLoadIDVertex.Count and was skipped: " +
+				"cannot convert string to int32" + lossyLoadWritesBack,
+		},
+		{
+			"PointerField",
+			vertex(map[any]any{"id": int64(7), "ptr": "abc"}),
+			`gremlin property "ptr" stored as string does not fit field ` +
+				"lossyLoadIDVertex.Ptr of vertex 7 and was skipped: " +
+				"cannot convert string to int32" + lossyLoadLeftOut,
+		},
+		{
+			"OmitemptyField",
+			vertex(map[any]any{"id": int64(7), "opt": "abc"}),
+			`gremlin property "opt" stored as string does not fit field ` +
+				"lossyLoadIDVertex.Opt of vertex 7 and was skipped: " +
+				"cannot convert string to int32" + lossyLoadLeftOut,
+		},
+		{
+			"ListElement",
+			vertex(map[any]any{"id": int64(7), "tags": []any{int64(1), "x"}}),
+			`gremlin property "tags" stored as list does not fit field ` +
+				"lossyLoadIDVertex.Tags of vertex 7 and was skipped: " +
+				"element 1: cannot convert string to int32" + lossyLoadElementsWriteBack,
+		},
+		{
+			"RelatedVertex",
+			vertex(map[any]any{"id": int64(7), "Best": []any{"text"}}),
+			"preloaded vertex for lossyLoadIDVertex (vertex 7) was skipped: " +
+				"load related vertex into field Best: related vertex is string, not a map",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			logger := &lossyLoadRecordingLogger{}
+			if err := tc.run(logger); err != nil {
+				t.Fatalf("unload returned error: %v", err)
+			}
+			want := []string{tc.want}
+			if !slices.Equal(logger.warns, want) {
+				t.Errorf("warnings =\n%q\nwant\n%q", logger.warns, want)
 			}
 		})
 	}

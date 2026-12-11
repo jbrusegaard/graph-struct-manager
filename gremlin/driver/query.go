@@ -351,8 +351,9 @@ func (q *Query[T]) unloadResults(rows []*gremlingo.Result) ([]T, error) {
 		if unloadErr != nil {
 			return nil, unloadErr
 		}
-		logRowWarnings(q.db.logger, typeName, report)
-		skips.add(report.skipped)
+		element := report.element(&v)
+		logRowWarnings(q.db.logger, typeName, element, report)
+		skips.add(report.skipped, element)
 		if findHookErr := runAfterFindHook(q.db, &v); findHookErr != nil {
 			return nil, findHookErr
 		}
@@ -678,7 +679,7 @@ func (q *Query[T]) unloadResult(v *T, result *gremlingo.Result) error {
 	if err != nil {
 		return err
 	}
-	logUnloadReport(q.db.logger, reflect.TypeFor[T]().Name(), report)
+	logUnloadReport(q.db.logger, reflect.TypeFor[T]().Name(), report.element(v), report)
 	return nil
 }
 
