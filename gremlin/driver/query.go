@@ -445,7 +445,9 @@ func (q *Query[T]) ID(id any) (T, error) {
 }
 
 // Update updates a property of the struct
-// NOTE: Slices will be updated as Cardinality.Set
+// NOTE: Non-empty slices are written as one property per element, with
+// Cardinality.List (Cardinality.Set for Neptune), the same as Save. An empty
+// slice drops the property. A []byte is one single value in the default mode
 // NOTE: Maps will be updated as Cardinality.Set with keys as the value of the property
 func (q *Query[T]) Update(propertyName string, value any) error {
 	return q.Updates(map[string]any{propertyName: value})
@@ -455,7 +457,9 @@ func (q *Query[T]) Update(propertyName string, value any) error {
 // vertices in a single traversal. Only the supplied properties are written;
 // every other property on the vertex is left untouched. Map keys must match
 // the gremlin struct tags on T.
-// NOTE: Slices will be updated as Cardinality.Set
+// NOTE: Non-empty slices are written as one property per element, with
+// Cardinality.List (Cardinality.Set for Neptune), the same as Save. An empty
+// slice drops the property. A []byte is one single value in the default mode
 // NOTE: values implementing gsmtypes.SerializerType are serialized before
 // being written
 // NOTE: the model's last-modified property (last_modified by default) is
@@ -599,11 +603,13 @@ func (q *Query[T]) stampLastModified(
 // applyPropertyUpdate appends the Property steps for a single property to the
 // traversal. Multi-valued (slice) properties are dropped first so stale
 // elements don't survive the update.
+// The Property steps come from appendVertexProperty, which the save path also
+// uses. Thus Save and Updates store a non-empty slice in the same shape: one
+// property per element, with list cardinality (set for Neptune).
 // Pointer values carry the value behind the pointer, matching the save path
 // (structToMap dereferences pointer fields the same way): otherwise a
 // *[]string value would be written as one single-cardinality property holding
-// the whole list instead of the per-element list properties the save path
-// writes. The runtime value is unwrapped, so a plain value for a pointer
+// the whole list. The runtime value is unwrapped, so a plain value for a pointer
 // field (and a pointer value for a plain field) both work. A nil pointer
 // carries no value: a nil pointer to a slice drops the existing property,
 // like updating a plain nil slice does, and a nil pointer to a scalar writes
@@ -635,27 +641,18 @@ func (q *Query[T]) applyPropertyUpdate(
 		}
 		return query.Property(gremlingo.Cardinality.Single, propertyName, nil)
 	}
-	switch fieldType.Kind() { //nolint: exhaustive // We are only handling slices and maps otherwise regular cardinality
-	case reflect.Slice:
+	if fieldType.Kind() == reflect.Slice {
 		// Drop the existing property in the same traversal so stale slice
 		// elements don't survive the update.
 		query = query.SideEffect(anonymousTraversal.Properties(propertyName).Drop())
-		cardinality := gremlingo.Cardinality.List
-		if q.db.dbDriver == Neptune {
-			cardinality = gremlingo.Cardinality.Set
+		// An empty slice only drops the old property, as before. In the
+		// default mode, Save writes an empty slice as one value. The two
+		// paths keep this difference, so that stored data does not change.
+		if reflect.ValueOf(value).Len() == 0 {
+			return query
 		}
-		rv := reflect.ValueOf(value)
-		sliceValue := make([]any, rv.Len())
-		for i := range rv.Len() {
-			sliceValue[i] = rv.Index(i).Interface()
-		}
-		for _, v := range sliceValue {
-			query = query.Property(cardinality, propertyName, v)
-		}
-	default:
-		query = query.Property(gremlingo.Cardinality.Single, propertyName, value)
 	}
-	return query
+	return appendVertexProperty(q.db.dbDriver, query, propertyName, value)
 }
 
 // logNarrowedProperties warns about properties that held several values for a

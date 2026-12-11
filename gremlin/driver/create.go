@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	gremlingo "github.com/apache/tinkerpop/gremlin-go/v3/driver"
@@ -116,23 +117,65 @@ func createVertex[T any](db *GremlinDriver, value *T) error {
 	return runAfterCreateHook(db, value)
 }
 
+// handlePropertyUpdate appends the Property steps for every value of a vertex
+// property map. The keys are sorted, so the traversal is the same for each call.
 func handlePropertyUpdate(
 	db *GremlinDriver, properties map[string]any, query *gremlingo.GraphTraversal,
 ) *gremlingo.GraphTraversal {
-	for k, v := range properties {
-		// check if v is a slice and Neptune is being used
-		if db.dbDriver == Neptune &&
-			reflect.ValueOf(v).Kind() == reflect.Slice {
-			for i := range reflect.ValueOf(v).Len() {
-				query = query.Property(
-					gremlingo.Cardinality.Set,
-					k,
-					reflect.ValueOf(v).Index(i).Interface(),
-				)
-			}
-		} else {
-			query = query.Property(gremlingo.Cardinality.Single, k, v)
-		}
+	keys := make([]string, 0, len(properties))
+	for k := range properties {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		query = appendVertexProperty(db.dbDriver, query, k, properties[k])
 	}
 	return query
+}
+
+// appendVertexProperty appends the Property steps that write one value to a
+// vertex property. Save, Create, and Query.Updates all use this function, so
+// that the stored shape of a value does not depend on the API that wrote it.
+//
+// A non-empty slice is written as one property per element. Thus
+// Where(key, EQ, x) matches a vertex when one element is equal to x. The
+// cardinality is list, or set for Neptune.
+//
+// In the default mode, an empty or nil slice is written as one
+// single-cardinality property, as before. A change there would change stored
+// data for existing users. Neptune writes no property for an empty slice, as
+// before.
+//
+// A byte slice is binary data, not a set of items. In the default mode it is
+// written as one single-cardinality property, as Save did before. One property
+// per byte would cost one vertex property for each byte. For Neptune, each
+// byte is written with set cardinality, as before.
+func appendVertexProperty(
+	dbDriver DatabaseDriver, query *gremlingo.GraphTraversal, key string, value any,
+) *gremlingo.GraphTraversal {
+	rv := reflect.ValueOf(value)
+	if !writesPerElement(dbDriver, rv) {
+		return query.Property(gremlingo.Cardinality.Single, key, value)
+	}
+	elementCardinality := gremlingo.Cardinality.List
+	if dbDriver == Neptune {
+		// Neptune supports only set cardinality for multi-valued properties.
+		elementCardinality = gremlingo.Cardinality.Set
+	}
+	for i := range rv.Len() {
+		query = query.Property(elementCardinality, key, rv.Index(i).Interface())
+	}
+	return query
+}
+
+// writesPerElement reports whether appendVertexProperty writes rv as one
+// property per element.
+func writesPerElement(dbDriver DatabaseDriver, rv reflect.Value) bool {
+	if rv.Kind() != reflect.Slice {
+		return false
+	}
+	if dbDriver == Neptune {
+		return true
+	}
+	return rv.Len() > 0 && rv.Type().Elem().Kind() != reflect.Uint8
 }

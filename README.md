@@ -592,6 +592,21 @@ GraphStructManager supports multiple database backends:
 - **`driver.Gremlin`** (default) - Standard Apache TinkerPop Gremlin Server
 - **`driver.Neptune`** - AWS Neptune with Neptune-specific optimizations for handling slices and maps
 
+#### Slice storage
+
+A non-empty slice field on a vertex is stored as one property per element. `Create`, `Save`, `Update`, and `Updates` all write the same shape:
+
+- `driver.Gremlin`: `property(list, 'tags', 'x').property(list, 'tags', 'y')`
+- `driver.Neptune`: `property(set, 'tags', 'x').property(set, 'tags', 'y')`
+
+Thus `Where("tags", comparator.EQ, "x")` matches a vertex that has `x` in `tags`. `Save` and `Update` drop the old elements first.
+
+Empty and nil slices are stored as before. With `driver.Gremlin`, `Save` stores an empty list and `Updates` drops the property. This fix does not change that difference.
+
+A `[]byte` field is binary data: `driver.Gremlin` stores it as one single-cardinality property, and `driver.Neptune` stores one set property per byte.
+
+In earlier releases, `Save` and `Create` with `driver.Gremlin` stored a slice as one property that holds the whole list. This data still loads. `Where` on one element can fail to match such a vertex until the next `Save` of that vertex.
+
 **Example:**
 
 ```go

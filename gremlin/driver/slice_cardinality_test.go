@@ -1,0 +1,533 @@
+package driver_test
+
+import (
+	"reflect"
+	"testing"
+	"time"
+
+	gremlingo "github.com/apache/tinkerpop/gremlin-go/v3/driver"
+	"github.com/jbrusegaard/graph-struct-manager/comparator"
+	"github.com/jbrusegaard/graph-struct-manager/gremlin/driver"
+	"github.com/jbrusegaard/graph-struct-manager/gsmtypes"
+)
+
+// sliceCardinalityBase implements gsmtypes.VertexType without the created_at
+// and last_modified tags, and it turns off last-modified tracking. Thus the
+// generated traversals contain no timestamps and the expected strings are
+// exact.
+type sliceCardinalityBase struct {
+	ID any `gremlin:"id"`
+}
+
+func (v *sliceCardinalityBase) GetVertexID() any                 { return v.ID }
+func (v *sliceCardinalityBase) GetVertexLastModified() time.Time { return time.Time{} }
+func (v *sliceCardinalityBase) GetVertexCreatedAt() time.Time    { return time.Time{} }
+func (v *sliceCardinalityBase) SetVertexID(id any)               { v.ID = id }
+func (v *sliceCardinalityBase) SetVertexLastModified(time.Time)  {}
+func (v *sliceCardinalityBase) SetVertexCreatedAt(time.Time)     {}
+func (v *sliceCardinalityBase) LastModifiedProperty() string     { return "" }
+
+// Each model has exactly one property. Thus the property order and the order
+// of the Save drop list cannot change the expected strings.
+type sliceCardinalityTags struct {
+	sliceCardinalityBase
+	Tags []string `gremlin:"tags"`
+}
+
+func (v *sliceCardinalityTags) Label() string { return "slice_tags" }
+
+type sliceCardinalityPtrTags struct {
+	sliceCardinalityBase
+	Tags *[]string `gremlin:"tags,omitempty"`
+}
+
+func (v *sliceCardinalityPtrTags) Label() string { return "slice_ptr" }
+
+type sliceCardinalityBytes struct {
+	sliceCardinalityBase
+	Data []byte `gremlin:"data"`
+}
+
+func (v *sliceCardinalityBytes) Label() string { return "slice_bytes" }
+
+// sliceCardinalityLoadVertex is the target of the load test.
+type sliceCardinalityLoadVertex struct {
+	Tags []string `gremlin:"tags"`
+	Data []byte   `gremlin:"data"`
+}
+
+type sliceCardinalityWrite func(db *driver.GremlinDriver) error
+
+// sliceCardinalityCreateOf calls the public driver.Create with a copy of v.
+func sliceCardinalityCreateOf[T any](v T) sliceCardinalityWrite {
+	return func(db *driver.GremlinDriver) error { return driver.Create(db, &v) }
+}
+
+// sliceCardinalitySaveOf calls the public driver.Save for v with the id v1,
+// so that Save takes the path for an existing vertex.
+func sliceCardinalitySaveOf[T any](v T) sliceCardinalityWrite {
+	return func(db *driver.GremlinDriver) error {
+		vertex, ok := any(&v).(gsmtypes.VertexType)
+		if !ok {
+			panic("model does not implement VertexType")
+		}
+		vertex.SetVertexID("v1")
+		return driver.Save(db, &v)
+	}
+}
+
+// sliceCardinalityUpdatesOf calls Model[T](db).IDs("v1").Updates(properties).
+func sliceCardinalityUpdatesOf[T any](properties map[string]any) sliceCardinalityWrite {
+	return func(db *driver.GremlinDriver) error {
+		return driver.Model[T](db).IDs("v1").Updates(properties)
+	}
+}
+
+// TestSliceCardinalityWritePaths checks the exact traversal that Create,
+// Save, and Updates send for a vertex slice in each driver mode. For a
+// non-empty slice, Save and Updates write the same property steps. Empty and
+// nil slices keep the traversal from main.
+func TestSliceCardinalityWritePaths(t *testing.T) {
+	tags := []string{"x", "y"}
+	data := []byte{1, 2}
+	tests := []struct {
+		name  string
+		mode  driver.DatabaseDriver
+		op    string
+		write sliceCardinalityWrite
+		want  string
+	}{
+		// Default mode: a non-empty slice is one list property per element.
+		{
+			name:  "slice",
+			mode:  driver.Gremlin,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityTags{Tags: tags}),
+			want: "g.addV('slice_tags').property(list,'tags','x')" +
+				".property(list,'tags','y').id()",
+		},
+		{
+			name:  "slice",
+			mode:  driver.Gremlin,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityTags{Tags: tags}),
+			want: "g.V('v1').hasLabel('slice_tags').sideEffect(properties('tags').drop())" +
+				".property(list,'tags','x').property(list,'tags','y')",
+		},
+		{
+			name:  "slice",
+			mode:  driver.Gremlin,
+			op:    "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityTags](map[string]any{"tags": tags}),
+			want: "g.V('v1').hasLabel('slice_tags').sideEffect(properties('tags').drop())" +
+				".property(list,'tags','x').property(list,'tags','y')",
+		},
+		// Default mode: an empty or nil slice is unchanged from main. Create and Save write one single property with the empty slice (the translator shows no value). Updates only drops.
+		{
+			name:  "empty slice",
+			mode:  driver.Gremlin,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityTags{Tags: []string{}}),
+			want:  "g.addV('slice_tags').property(single,'tags',).id()",
+		},
+		{
+			name:  "empty slice",
+			mode:  driver.Gremlin,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityTags{Tags: []string{}}),
+			want: "g.V('v1').hasLabel('slice_tags').sideEffect(properties('tags').drop())" +
+				".property(single,'tags',)",
+		},
+		{
+			name:  "nil slice",
+			mode:  driver.Gremlin,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityTags{Tags: nil}),
+			want:  "g.addV('slice_tags').property(single,'tags',).id()",
+		},
+		{
+			name:  "nil slice",
+			mode:  driver.Gremlin,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityTags{Tags: nil}),
+			want: "g.V('v1').hasLabel('slice_tags').sideEffect(properties('tags').drop())" +
+				".property(single,'tags',)",
+		},
+		{
+			name: "empty slice",
+			mode: driver.Gremlin,
+			op:   "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityTags](
+				map[string]any{"tags": []string{}},
+			),
+			want: "g.V('v1').hasLabel('slice_tags').sideEffect(properties('tags').drop())",
+		},
+		{
+			name: "nil slice",
+			mode: driver.Gremlin,
+			op:   "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityTags](
+				map[string]any{"tags": []string(nil)},
+			),
+			want: "g.V('v1').hasLabel('slice_tags').sideEffect(properties('tags').drop())",
+		},
+		{
+			name:  "untyped nil",
+			mode:  driver.Gremlin,
+			op:    "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityTags](map[string]any{"tags": nil}),
+			want:  "g.V('v1').hasLabel('slice_tags').sideEffect(properties('tags').drop())",
+		},
+		// Default mode: a pointer to a slice is written as the slice.
+		{
+			name:  "pointer to slice",
+			mode:  driver.Gremlin,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityPtrTags{Tags: &tags}),
+			want: "g.addV('slice_ptr').property(list,'tags','x')" +
+				".property(list,'tags','y').id()",
+		},
+		{
+			name:  "pointer to slice",
+			mode:  driver.Gremlin,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityPtrTags{Tags: &tags}),
+			want: "g.V('v1').hasLabel('slice_ptr').sideEffect(properties('tags').drop())" +
+				".property(list,'tags','x').property(list,'tags','y')",
+		},
+		{
+			name: "pointer to slice",
+			mode: driver.Gremlin,
+			op:   "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityPtrTags](
+				map[string]any{"tags": &tags},
+			),
+			want: "g.V('v1').hasLabel('slice_ptr').sideEffect(properties('tags').drop())" +
+				".property(list,'tags','x').property(list,'tags','y')",
+		},
+		{
+			name: "nil pointer",
+			mode: driver.Gremlin,
+			op:   "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityPtrTags](
+				map[string]any{"tags": (*[]string)(nil)},
+			),
+			want: "g.V('v1').hasLabel('slice_ptr').sideEffect(properties('tags').drop())",
+		},
+		// Default mode: a byte slice is one single property.
+		{
+			name:  "byte slice",
+			mode:  driver.Gremlin,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityBytes{Data: data}),
+			want:  "g.addV('slice_bytes').property(single,'data',[1,2]).id()",
+		},
+		{
+			name:  "byte slice",
+			mode:  driver.Gremlin,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityBytes{Data: data}),
+			want: "g.V('v1').hasLabel('slice_bytes').sideEffect(properties('data').drop())" +
+				".property(single,'data',[1,2])",
+		},
+		{
+			name:  "byte slice",
+			mode:  driver.Gremlin,
+			op:    "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityBytes](map[string]any{"data": data}),
+			want: "g.V('v1').hasLabel('slice_bytes').sideEffect(properties('data').drop())" +
+				".property(single,'data',[1,2])",
+		},
+		{
+			name:  "empty byte slice",
+			mode:  driver.Gremlin,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityBytes{Data: []byte{}}),
+			want:  "g.addV('slice_bytes').property(single,'data',).id()",
+		},
+		{
+			name: "empty byte slice",
+			mode: driver.Gremlin,
+			op:   "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityBytes](
+				map[string]any{"data": []byte{}},
+			),
+			want: "g.V('v1').hasLabel('slice_bytes').sideEffect(properties('data').drop())",
+		},
+		// Neptune: a non-empty slice is one set property per element.
+		{
+			name:  "slice",
+			mode:  driver.Neptune,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityTags{Tags: tags}),
+			want: "g.addV('slice_tags').property(set,'tags','x')" +
+				".property(set,'tags','y').id()",
+		},
+		{
+			name:  "slice",
+			mode:  driver.Neptune,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityTags{Tags: tags}),
+			want: "g.V('v1').hasLabel('slice_tags').sideEffect(properties('tags').drop())" +
+				".property(set,'tags','x').property(set,'tags','y')",
+		},
+		{
+			name:  "slice",
+			mode:  driver.Neptune,
+			op:    "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityTags](map[string]any{"tags": tags}),
+			want: "g.V('v1').hasLabel('slice_tags').sideEffect(properties('tags').drop())" +
+				".property(set,'tags','x').property(set,'tags','y')",
+		},
+		// Neptune: an empty or nil slice is unchanged from main. No property is written.
+		{
+			name:  "empty slice",
+			mode:  driver.Neptune,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityTags{Tags: []string{}}),
+			want:  "g.addV('slice_tags').id()",
+		},
+		{
+			name:  "empty slice",
+			mode:  driver.Neptune,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityTags{Tags: []string{}}),
+			want:  "g.V('v1').hasLabel('slice_tags').sideEffect(properties('tags').drop())",
+		},
+		{
+			name:  "nil slice",
+			mode:  driver.Neptune,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityTags{Tags: nil}),
+			want:  "g.addV('slice_tags').id()",
+		},
+		{
+			name:  "nil slice",
+			mode:  driver.Neptune,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityTags{Tags: nil}),
+			want:  "g.V('v1').hasLabel('slice_tags').sideEffect(properties('tags').drop())",
+		},
+		{
+			name: "empty slice",
+			mode: driver.Neptune,
+			op:   "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityTags](
+				map[string]any{"tags": []string{}},
+			),
+			want: "g.V('v1').hasLabel('slice_tags').sideEffect(properties('tags').drop())",
+		},
+		{
+			name: "nil slice",
+			mode: driver.Neptune,
+			op:   "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityTags](
+				map[string]any{"tags": []string(nil)},
+			),
+			want: "g.V('v1').hasLabel('slice_tags').sideEffect(properties('tags').drop())",
+		},
+		{
+			name:  "untyped nil",
+			mode:  driver.Neptune,
+			op:    "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityTags](map[string]any{"tags": nil}),
+			want:  "g.V('v1').hasLabel('slice_tags').sideEffect(properties('tags').drop())",
+		},
+		// Neptune: a pointer to a slice is written as the slice.
+		{
+			name:  "pointer to slice",
+			mode:  driver.Neptune,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityPtrTags{Tags: &tags}),
+			want: "g.addV('slice_ptr').property(set,'tags','x')" +
+				".property(set,'tags','y').id()",
+		},
+		{
+			name:  "pointer to slice",
+			mode:  driver.Neptune,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityPtrTags{Tags: &tags}),
+			want: "g.V('v1').hasLabel('slice_ptr').sideEffect(properties('tags').drop())" +
+				".property(set,'tags','x').property(set,'tags','y')",
+		},
+		{
+			name: "pointer to slice",
+			mode: driver.Neptune,
+			op:   "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityPtrTags](
+				map[string]any{"tags": &tags},
+			),
+			want: "g.V('v1').hasLabel('slice_ptr').sideEffect(properties('tags').drop())" +
+				".property(set,'tags','x').property(set,'tags','y')",
+		},
+		{
+			name: "nil pointer",
+			mode: driver.Neptune,
+			op:   "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityPtrTags](
+				map[string]any{"tags": (*[]string)(nil)},
+			),
+			want: "g.V('v1').hasLabel('slice_ptr').sideEffect(properties('tags').drop())",
+		},
+		// Neptune: a byte slice is one set property per byte, as on main.
+		{
+			name:  "byte slice",
+			mode:  driver.Neptune,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityBytes{Data: data}),
+			want:  "g.addV('slice_bytes').property(set,'data',1).property(set,'data',2).id()",
+		},
+		{
+			name:  "byte slice",
+			mode:  driver.Neptune,
+			op:    "save",
+			write: sliceCardinalitySaveOf(sliceCardinalityBytes{Data: data}),
+			want: "g.V('v1').hasLabel('slice_bytes').sideEffect(properties('data').drop())" +
+				".property(set,'data',1).property(set,'data',2)",
+		},
+		{
+			name:  "byte slice",
+			mode:  driver.Neptune,
+			op:    "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityBytes](map[string]any{"data": data}),
+			want: "g.V('v1').hasLabel('slice_bytes').sideEffect(properties('data').drop())" +
+				".property(set,'data',1).property(set,'data',2)",
+		},
+		{
+			name:  "empty byte slice",
+			mode:  driver.Neptune,
+			op:    "create",
+			write: sliceCardinalityCreateOf(sliceCardinalityBytes{Data: []byte{}}),
+			want:  "g.addV('slice_bytes').id()",
+		},
+		{
+			name: "empty byte slice",
+			mode: driver.Neptune,
+			op:   "updates",
+			write: sliceCardinalityUpdatesOf[sliceCardinalityBytes](
+				map[string]any{"data": []byte{}},
+			),
+			want: "g.V('v1').hasLabel('slice_bytes').sideEffect(properties('data').drop())",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(string(test.mode)+"/"+test.op+"/"+test.name, func(t *testing.T) {
+			db := driver.NewOfflineDriverSliceCardinality(test.mode)
+			got, err := driver.CaptureTraversalSliceCardinality(
+				db, func() error { return test.write(db) },
+			)
+			if err != nil {
+				t.Fatalf("capture traversal: %v", err)
+			}
+			if got != test.want {
+				t.Errorf("traversal mismatch\n got: %s\nwant: %s", got, test.want)
+			}
+		})
+	}
+}
+
+// TestSliceCardinalityLoadsBothShapes checks that the read path loads a slice
+// from each stored shape. Find reads properties with
+// valueMap().by(choose(count(local).is(1), unfold(), identity())), so:
+//   - per-element properties arrive as a list of values, or as one plain
+//     value when the slice has one element;
+//   - one list-valued property (the old default-mode Save shape) arrives as
+//     its list, because the by() step unfolds the one-entry outer list.
+func TestSliceCardinalityLoadsBothShapes(t *testing.T) {
+	tests := []struct {
+		name     string
+		data     map[any]any
+		wantTags []string
+		wantData []byte
+	}{
+		{
+			name:     "per-element properties or old list-valued property",
+			data:     map[any]any{"tags": []any{"x", "y"}},
+			wantTags: []string{"x", "y"},
+		},
+		{
+			name:     "one per-element property",
+			data:     map[any]any{"tags": "x"},
+			wantTags: []string{"x"},
+		},
+		{
+			name:     "byte slice as a list of bytes",
+			data:     map[any]any{"data": []any{byte(1), byte(2)}},
+			wantData: []byte{1, 2},
+		},
+		{
+			name:     "byte slice with one byte",
+			data:     map[any]any{"data": byte(1)},
+			wantData: []byte{1},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var v sliceCardinalityLoadVertex
+			err := driver.UnloadGremlinResultIntoStruct(&v, &gremlingo.Result{Data: test.data})
+			if err != nil {
+				t.Fatalf("unload: %v", err)
+			}
+			if !reflect.DeepEqual(v.Tags, test.wantTags) {
+				t.Errorf("Tags = %#v, want %#v", v.Tags, test.wantTags)
+			}
+			if !reflect.DeepEqual(v.Data, test.wantData) {
+				t.Errorf("Data = %#v, want %#v", v.Data, test.wantData)
+			}
+		})
+	}
+}
+
+// TestSliceCardinalityWhereMatchesElementIntegration needs a Gremlin server.
+// It opens the driver in the default mode, also when the suite runs as
+// Neptune, because the default-mode Save path had the defect. Where on one
+// element must find the vertex after Create, after Save, and after Updates.
+func TestSliceCardinalityWhereMatchesElementIntegration(t *testing.T) {
+	t.Cleanup(func() { cleanDB(t) })
+	db, err := driver.Open(DbURL, driver.Config{Driver: driver.Gremlin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	countWithElement := func(t *testing.T, element string) int {
+		t.Helper()
+		found, findErr := driver.Model[testVertexForUtils](db).
+			Where("listTest", comparator.EQ, element).
+			Find()
+		if findErr != nil {
+			t.Fatalf("find listTest=%q: %v", element, findErr)
+		}
+		return len(found)
+	}
+
+	model := &testVertexForUtils{Name: "slice-card", ListTest: []string{"a", "b"}}
+	if err = driver.Create(db, model); err != nil {
+		t.Fatal(err)
+	}
+	if got := countWithElement(t, "a"); got != 1 {
+		t.Errorf("after Create: %d vertices with listTest=a, want 1", got)
+	}
+
+	model.ListTest = []string{"c", "d"}
+	if err = driver.Save(db, model); err != nil {
+		t.Fatal(err)
+	}
+	if got := countWithElement(t, "c"); got != 1 {
+		t.Errorf("after Save: %d vertices with listTest=c, want 1", got)
+	}
+	if got := countWithElement(t, "a"); got != 0 {
+		t.Errorf("after Save: %d vertices with stale listTest=a, want 0", got)
+	}
+
+	err = driver.Model[testVertexForUtils](db).
+		IDs(model.ID).
+		Updates(map[string]any{"listTest": []string{"e"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := countWithElement(t, "e"); got != 1 {
+		t.Errorf("after Updates: %d vertices with listTest=e, want 1", got)
+	}
+}
