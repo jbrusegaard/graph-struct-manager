@@ -32,12 +32,20 @@ type endpointByValueNotVertex struct {
 	Name string
 }
 
+// endpointByValueEmbeddedPointer embeds the vertex by pointer. A nil embedded
+// pointer makes the promoted GetVertexID panic.
+type endpointByValueEmbeddedPointer struct {
+	*gsmtypes.Vertex
+	Name string
+}
+
 // These raw IDs are structs that gremlin-go can send, so they must pass
 // through unchanged. Package variables keep the pointer identity for the
 // comparison.
 var (
 	gremlinVertexEndpointByValue = &gremlingo.Vertex{Id: "p-1"}
 	bigIntEndpointByValue        = big.NewInt(42)
+	bindingEndpointByValue       = (&gremlingo.Bindings{}).Of("id", "p-1")
 )
 
 func endpointByValuePersonWithID(id any) endpointByValuePerson {
@@ -125,6 +133,50 @@ func TestResolveEndpointIDEndpointByValue(t *testing.T) {
 			name:     "big.Int id",
 			endpoint: bigIntEndpointByValue,
 			wantID:   bigIntEndpointByValue,
+		},
+		{
+			name:     "gremlin-go binding",
+			endpoint: bindingEndpointByValue,
+			wantID:   bindingEndpointByValue,
+		},
+		{
+			name:     "pointer to pointer to vertex",
+			endpoint: new(new(endpointByValuePersonWithID("p-1"))),
+			wantID:   "p-1",
+		},
+		{
+			name:     "pointer to nil vertex pointer",
+			endpoint: new((*endpointByValuePerson)(nil)),
+			wantErr:  "endpoint is a nil *driver_test.endpointByValuePerson",
+		},
+		{
+			name:     "embedded vertex pointer with id",
+			endpoint: endpointByValueEmbeddedPointer{Vertex: &gsmtypes.Vertex{ID: "p-1"}},
+			wantID:   "p-1",
+		},
+		{
+			name:     "nil embedded vertex pointer by value",
+			endpoint: endpointByValueEmbeddedPointer{Name: "a"},
+			wantErr: "endpoint of type driver_test.endpointByValueEmbeddedPointer" +
+				" has a nil embedded *gsmtypes.Vertex",
+		},
+		{
+			name:     "nil embedded vertex pointer by pointer",
+			endpoint: &endpointByValueEmbeddedPointer{Name: "a"},
+			wantErr: "endpoint of type *driver_test.endpointByValueEmbeddedPointer" +
+				" has a nil embedded *gsmtypes.Vertex",
+		},
+		{
+			name:     "gremlin-go edge is not a vertex id",
+			endpoint: &gremlingo.Edge{},
+			wantErr: "endpoint of type *gremlingo.Edge" +
+				" is not a GSM vertex and cannot be a vertex id",
+		},
+		{
+			name:     "gremlin-go traversal is not a vertex id",
+			endpoint: gremlingo.T__.V(),
+			wantErr: "endpoint of type *gremlingo.GraphTraversal" +
+				" is not a GSM vertex and cannot be a vertex id",
 		},
 		{
 			name:     "time.Time is not a vertex id",
@@ -223,9 +275,13 @@ func TestEdgeQueryEndpointByValue(t *testing.T) {
 				"by value":   test.byValue,
 				"by pointer": test.byPointer,
 			} {
-				got, err := driver.TranslateForEndpointByValueTest(
-					build(driver.Edge[endpointByValueFollows](db)).BuildQuery(),
-				)
+				// A query with an error can return a nil traversal. Fail with
+				// a clear message instead of a nil dereference.
+				traversal := build(driver.Edge[endpointByValueFollows](db)).BuildQuery()
+				if traversal == nil {
+					t.Fatalf("%s: BuildQuery returned nil", form)
+				}
+				got, err := driver.TranslateForEndpointByValueTest(traversal)
 				if err != nil {
 					t.Fatalf("%s: translate: %v", form, err)
 				}
@@ -273,6 +329,15 @@ func TestEdgeEndpointErrorsEndpointByValue(t *testing.T) {
 			run: func() error {
 				_, err := driver.Edge[endpointByValueFollows](db).
 					From((*endpointByValuePerson)(nil)).Find()
+				return err
+			},
+			wantErr: "from vertex: endpoint is a nil *driver_test.endpointByValuePerson",
+		},
+		{
+			name: "query from pointer to nil vertex pointer",
+			run: func() error {
+				var person *endpointByValuePerson
+				_, err := driver.Edge[endpointByValueFollows](db).From(&person).Find()
 				return err
 			},
 			wantErr: "from vertex: endpoint is a nil *driver_test.endpointByValuePerson",
