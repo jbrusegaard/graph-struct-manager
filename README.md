@@ -117,6 +117,18 @@ type User struct {
 - Nil slices and maps (empty non-nil slices and maps are written)
 - Any type with a zero value
 
+**Nil pointers on update:** without `omitempty`, a nil pointer field is not written, and `Save` / `SaveEdge` on an
+existing element drops the stored property. With `omitempty`, a nil pointer field is skipped and the stored value stays.
+`Create` / `CreateEdge` write nothing for a nil pointer field.
+
+```go
+type User struct {
+    gsmtypes.Vertex
+    Nick     *string `gremlin:"nick"`               // nil clears "nick" on Save
+    Metadata *string `gremlin:"metadata,omitempty"` // nil keeps "metadata" on Save
+}
+```
+
 **When to use omitempty:**
 - Optional fields that should not create properties in the graph when empty
 - Reducing graph storage by not storing empty/default values
@@ -208,8 +220,9 @@ loaded, err := driver.Model[Server](db).ID(server.ID)
 **Notes:**
 - Both value and pointer receivers work for `SerializeGremlinValue`; `DeserializeGremlinValue`
   must use a pointer receiver so it can populate the field
-- Pointer fields (e.g. `*Attributes`) are supported: nil pointers are skipped on write and the
-  field is allocated automatically on read
+- Pointer fields (e.g. `*Attributes`) are supported: a nil pointer is not serialized. On
+  `Save` / `SaveEdge` it drops the stored property unless the field has `omitempty`. The field is
+  allocated automatically on read
 - `omitempty` is evaluated against the original value, before serialization
 - Serialization and deserialization errors abort the operation and are returned with the
   property name wrapped in the error

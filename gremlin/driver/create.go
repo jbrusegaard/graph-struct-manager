@@ -21,16 +21,6 @@ func tracksLastModified(value any) bool {
 	return schemaFor(reflect.TypeOf(value)).lastModifiedProperty != ""
 }
 
-func getSlicePropertyNames(propertyMap map[string]any) []any {
-	var slicePropertyNames []any
-	for k, v := range propertyMap {
-		if reflect.ValueOf(v).Kind() == reflect.Slice {
-			slicePropertyNames = append(slicePropertyNames, k)
-		}
-	}
-	return slicePropertyNames
-}
-
 func updateVertex[T any](db *GremlinDriver, value *T) error {
 	vertex, ok := any(value).(gsmtypes.VertexType)
 	if !ok {
@@ -43,7 +33,7 @@ func updateVertex[T any](db *GremlinDriver, value *T) error {
 	if err != nil {
 		return err
 	}
-	mapValue, err := structToMap(value)
+	mapValue, nilFields, err := structToMapWithNilFields(value)
 	if err != nil {
 		return err
 	}
@@ -56,12 +46,12 @@ func updateVertex[T any](db *GremlinDriver, value *T) error {
 	delete(mapValue, "id")
 	label := getLabelFromValue(value)
 	query := db.g.V(id).HasLabel(label)
-	if slicePropertyNames := getSlicePropertyNames(mapValue); len(slicePropertyNames) > 0 {
+	if dropNames := propertyNamesToDrop(mapValue, nilFields); len(dropNames) > 0 {
 		// Drop existing multi-valued properties in the same traversal so
-		// stale elements don't survive the update. This only targets slice
-		// properties: Properties() with no arguments would match (and drop)
-		// every property on the vertex.
-		query = query.SideEffect(anonymousTraversal.Properties(slicePropertyNames...).Drop())
+		// stale elements don't survive the update, and clear the properties
+		// of nil pointer fields. Properties() with no arguments would match
+		// (and drop) every property on the vertex.
+		query = query.SideEffect(anonymousTraversal.Properties(dropNames...).Drop())
 	}
 	query = handlePropertyUpdate(db, mapValue, query)
 	db.logTraversal(query)

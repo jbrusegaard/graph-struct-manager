@@ -607,6 +607,17 @@ func getLabelFromValue(value any) string {
 func structToMap(
 	value any,
 ) (map[string]any, error) {
+	mapValue, _, err := structToMapWithNilFields(value)
+	return mapValue, err
+}
+
+// structToMapWithNilFields is structToMap that also returns the sorted
+// property names of the nil pointer fields that do not have omitempty.
+// Updates drop these properties, because a nil pointer means "no value".
+// The names come from the same field walk, so both results use the same rules.
+func structToMapWithNilFields(
+	value any,
+) (map[string]any, []string, error) {
 	// Get the reflection value
 	rv := reflect.ValueOf(value)
 
@@ -616,11 +627,12 @@ func structToMap(
 	}
 
 	if rv.Kind() != reflect.Struct {
-		return nil, errors.New("value is not a struct")
+		return nil, nil, errors.New("value is not a struct")
 	}
 
 	schema := schemaFor(rv.Type())
 	mapValue := make(map[string]any, len(schema.mapFields))
+	var nilFields []string
 
 	for i := range schema.mapFields {
 		fieldSchema := &schema.mapFields[i]
@@ -639,6 +651,8 @@ func structToMap(
 		if fieldValue.Kind() == reflect.Pointer {
 			dereferenced := concreteValue(fieldValue)
 			if !dereferenced.IsValid() {
+				// omitempty fields did not get here: they keep the stored value.
+				nilFields = append(nilFields, fieldSchema.tagName)
 				continue
 			}
 			fieldValue = dereferenced
@@ -665,7 +679,7 @@ func structToMap(
 		if fieldSchema.isSerializer {
 			serialized, err := serializeGremlinValue(fieldValue)
 			if err != nil {
-				return nil, fmt.Errorf("serialize property %q: %w", fieldSchema.tagName, err)
+				return nil, nil, fmt.Errorf("serialize property %q: %w", fieldSchema.tagName, err)
 			}
 			mapValue[fieldSchema.tagName] = serialized
 			continue
@@ -675,7 +689,7 @@ func structToMap(
 		mapValue[fieldSchema.tagName] = fieldValue.Interface()
 	}
 
-	return mapValue, nil
+	return mapValue, propertiesToClear(schema, nilFields, mapValue), nil
 }
 
 func validateStructPointerWithAnonymousVertex(value any) error {
