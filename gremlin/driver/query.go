@@ -53,8 +53,8 @@ type QueryCondition struct {
 	// predicate is the second argument of the has step. Where computes it
 	// with conditionPredicate, so an unsupported operator never gets here.
 	predicate any
-	// idLookup is true for an equality condition on "id". Such a condition
-	// uses hasId, because "id" is not a property.
+	// idLookup is true for a condition on "id". Such a condition uses hasId
+	// for every operator, because "id" is the element ID, not a property.
 	idLookup  bool
 	traversal *gremlingo.GraphTraversal
 }
@@ -114,39 +114,38 @@ func (q *Query[T]) setErr(err error) {
 // supports. Where calls it before it stores a condition. If Where kept an
 // unsupported condition, the build step would have to drop it. The query
 // would then match more elements than the caller asked for.
-// The results are the predicate for the has step, and a flag that is true
-// for the EQ operator and its alias.
-func conditionPredicate(operator comparator.Comparator, value any) (any, bool, error) {
+// The result is the predicate for the has or hasId step.
+func conditionPredicate(operator comparator.Comparator, value any) (any, error) {
 	switch operator {
 	case comparator.EQ, "eq":
-		return value, true, nil
+		return value, nil
 	case comparator.NEQ, "neq":
-		return gremlingo.P.Neq(value), false, nil
+		return gremlingo.P.Neq(value), nil
 	case comparator.GT, "gt":
-		return gremlingo.P.Gt(value), false, nil
+		return gremlingo.P.Gt(value), nil
 	case comparator.GTE, "gte":
-		return gremlingo.P.Gte(value), false, nil
+		return gremlingo.P.Gte(value), nil
 	case comparator.LT, "lt":
-		return gremlingo.P.Lt(value), false, nil
+		return gremlingo.P.Lt(value), nil
 	case comparator.LTE, "lte":
-		return gremlingo.P.Lte(value), false, nil
+		return gremlingo.P.Lte(value), nil
 	case comparator.CONTAINS:
 		text, err := containsText(value)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
-		return gremlingo.TextP.Containing(text), false, nil
+		return gremlingo.TextP.Containing(text), nil
 	case comparator.IN, comparator.WITHOUT:
 		values, err := conditionValues(value)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if operator == comparator.WITHOUT {
-			return gremlingo.P.Without(values), false, nil
+			return gremlingo.P.Without(values), nil
 		}
-		return gremlingo.P.Within(values), false, nil
+		return gremlingo.P.Within(values), nil
 	default:
-		return nil, false, errUnsupportedOperator
+		return nil, errUnsupportedOperator
 	}
 }
 
@@ -239,7 +238,7 @@ func (q *Query[T]) Where(field string, operator comparator.Comparator, value any
 		q.setErr(fmt.Errorf("where %s: serialize value: %w", field, err))
 		return q
 	}
-	predicate, isEquality, err := conditionPredicate(operator, serialized)
+	predicate, err := conditionPredicate(operator, serialized)
 	if err != nil {
 		q.setErr(fmt.Errorf("where %s: operator %q: %w", field, operator, err))
 		return q
@@ -248,7 +247,7 @@ func (q *Query[T]) Where(field string, operator comparator.Comparator, value any
 	queryCondition := QueryCondition{
 		field:     field,
 		predicate: predicate,
-		idLookup:  isEquality && field == "id",
+		idLookup:  field == "id",
 	}
 
 	q.conditions = append(

@@ -96,12 +96,11 @@ func TestWhereValidationTranslation(t *testing.T) {
 			wantGremlin: "g.V().hasLabel('user').hasId('v1')",
 		},
 		{
-			// Current behaviour, not a contract: a follow-up change uses hasId here.
-			name: "NEQ on id currently uses has",
+			name: "NEQ on id uses hasId",
 			build: func(db *driver.GremlinDriver) whereValidationQuery {
 				return driver.Model[whereValidationUser](db).Where("id", comparator.NEQ, "v1")
 			},
-			wantGremlin: "g.V().hasLabel('user').has('id',neq('v1'))",
+			wantGremlin: "g.V().hasLabel('user').hasId(neq('v1'))",
 		},
 		{
 			name: "NEQ",
