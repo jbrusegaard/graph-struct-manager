@@ -69,12 +69,9 @@ var (
 // containsText returns the text for a CONTAINS condition. It accepts a string,
 // a named string type, and a non-nil pointer to one of these.
 func containsText(value any) (string, error) {
-	rv := reflect.ValueOf(value)
-	for rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return "", fmt.Errorf("%w, got a nil %T", errContainsNotString, value)
-		}
-		rv = rv.Elem()
+	rv, err := derefNonNil(value, errContainsNotString)
+	if err != nil {
+		return "", err
 	}
 	if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
 		// A common mistake is CONTAINS to find an element of a slice field.
@@ -89,6 +86,19 @@ func containsText(value any) (string, error) {
 		return "", fmt.Errorf("%w, got %T", errContainsNotString, value)
 	}
 	return rv.String(), nil
+}
+
+// derefNonNil follows the non-nil pointers in value, because gremlin-go cannot
+// serialize a pointer. A nil pointer gives nilErr with the type of value.
+func derefNonNil(value any, nilErr error) (reflect.Value, error) {
+	rv := reflect.ValueOf(value)
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return reflect.Value{}, fmt.Errorf("%w, got a nil %T", nilErr, value)
+		}
+		rv = rv.Elem()
+	}
+	return rv, nil
 }
 
 // setErr records a builder error. It keeps the first error, because the first
@@ -142,17 +152,13 @@ func conditionPredicate(operator comparator.Comparator, value any) (any, bool, e
 
 // conditionValues converts a slice value to []any for P.Within and
 // P.Without. A value that is not a slice becomes a list with one item.
-// A non-nil pointer is followed, the same as in containsText, because
-// gremlin-go cannot serialize a pointer. A nil pointer is an error.
+// A non-nil pointer is followed. A nil pointer is an error.
 func conditionValues(value any) ([]any, error) {
-	var sliceValue []any
-	rv := reflect.ValueOf(value)
-	for rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return nil, fmt.Errorf("%w, got a nil %T", errNilPointerValue, value)
-		}
-		rv = rv.Elem()
+	rv, err := derefNonNil(value, errNilPointerValue)
+	if err != nil {
+		return nil, err
 	}
+	var sliceValue []any
 	switch {
 	case rv.Kind() == reflect.Slice:
 		for i := range rv.Len() {

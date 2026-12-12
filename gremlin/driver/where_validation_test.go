@@ -14,6 +14,15 @@ import (
 
 type whereValidationTags []string
 
+var errWhereValidationSerialize = errors.New("serialize failed")
+
+// whereValidationFailingValue is a value whose serializer always fails.
+type whereValidationFailingValue struct{}
+
+func (whereValidationFailingValue) SerializeGremlinValue() (string, error) {
+	return "", errWhereValidationSerialize
+}
+
 func (t whereValidationTags) SerializeGremlinValue() (string, error) {
 	return strings.Join(t, ","), nil
 }
@@ -87,7 +96,8 @@ func TestWhereValidationTranslation(t *testing.T) {
 			wantGremlin: "g.V().hasLabel('user').hasId('v1')",
 		},
 		{
-			name: "NEQ on id uses has",
+			// Current behaviour, not a contract: a follow-up change uses hasId here.
+			name: "NEQ on id currently uses has",
 			build: func(db *driver.GremlinDriver) whereValidationQuery {
 				return driver.Model[whereValidationUser](db).Where("id", comparator.NEQ, "v1")
 			},
@@ -187,6 +197,14 @@ func TestWhereValidationTranslation(t *testing.T) {
 					Where("name", comparator.IN, []string{"a", "b"})
 			},
 			wantGremlin: "g.V().hasLabel('user').has('name',within(['a','b']))",
+		},
+		{
+			name: "IN with untyped nil keeps a list with one item",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				return driver.Model[whereValidationUser](db).Where("name", comparator.IN, nil)
+			},
+			// The translator writes the list with one nil item without brackets.
+			wantGremlin: "g.V().hasLabel('user').has('name',within(null))",
 		},
 		{
 			name: "IN with one value",
@@ -321,6 +339,16 @@ func TestWhereValidationTranslation(t *testing.T) {
 			},
 			wantErr:     driver.ErrNilPointerValueWhereValidationForTest,
 			wantErrText: `where age: operator "without": value must not be a nil pointer, got a nil *[]int`,
+		},
+		{
+			name: "value with a failing serializer",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				return driver.Model[whereValidationUser](db).
+					Where("name", comparator.EQ, whereValidationFailingValue{})
+			},
+			wantErr: errWhereValidationSerialize,
+			wantErrText: "where name: serialize value: " +
+				"serialize driver_test.whereValidationFailingValue: serialize failed",
 		},
 		{
 			name: "unknown operator ==",
