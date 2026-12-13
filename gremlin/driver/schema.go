@@ -244,12 +244,16 @@ func unloadFieldSchema(field reflect.StructField, index []int) (fieldSchema, boo
 
 	subTraversalTag := field.Tag.Get(gsmtypes.GremlinSubTraversalTag)
 	tagName := field.Tag.Get(gsmtypes.GremlinTag)
+	// omitEmpty tells the warning for a skipped value whether Save leaves the
+	// field out.
+	omitEmpty := false
 	if tagName != "" {
 		tagParts := parseGremlinTag(tagName)
 		if tagParts.unmapped {
 			return fieldSchema{}, false
 		}
 		tagName = tagParts.name
+		omitEmpty = tagParts.omitEmpty
 	}
 
 	if (tagName == "" || tagName == "-") &&
@@ -262,6 +266,7 @@ func unloadFieldSchema(field reflect.StructField, index []int) (fieldSchema, boo
 		goName:          field.Name,
 		tagName:         tagName,
 		subTraversalTag: subTraversalTag,
+		omitEmpty:       omitEmpty,
 		isDeserializer:  typeImplementsDeserializer(field.Type),
 	}, true
 }
