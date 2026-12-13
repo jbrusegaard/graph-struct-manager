@@ -300,6 +300,8 @@ func TestWhereIDOperatorsIDTypes(t *testing.T) {
 		{"int64", map[string]any{"a": int64(15), "b": int64(27), "c": int64(103)}},
 		// As text "k10" < "k2" < "k3". By the number in the ID, k10 would be last.
 		{"string", map[string]any{"a": "k10", "b": "k2", "c": "k3"}},
+		// Zero-padded numbers have the same order as text and as numbers.
+		{"padded string", map[string]any{"a": "ITM00001", "b": "ITM00002", "c": "ITM00010"}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
