@@ -849,6 +849,24 @@ users := driver.Model[TestVertex](db).
     Where("email", comparator.CONTAINS, "@company.com")
 ```
 
+`Where` rejects an operator that is not in the list above (the aliases `"eq"`, `"neq"`, `"gt"`,
+`"gte"`, `"lt"` and `"lte"` are also accepted). It also rejects `CONTAINS` with a value that is not
+a string after serialization. A named string type and a non-nil `*string` are accepted.
+For a slice value, the error tells you to use `comparator.EQ` to match an element of a slice field.
+`IN` and `WITHOUT` follow a non-nil pointer to a slice; a nil pointer is an error.
+`WhereTraversal(nil)` and `PreQuery(nil)` are also errors. The query keeps the first error. The
+terminal methods (`Find`, `Take`, `Count`, `Delete`, `Updates`, and so on) then return the error
+and send no traversal. `BuildQuery` returns nil when the query has any error (also from `Edge`,
+`From`, `To` and `Preload`); check `Query.Err()` first:
+
+```go
+q := driver.Model[TestVertex](db).Where("name", "like", "J")
+if err := q.Err(); err != nil {
+    return err // where name: operator "like": unsupported operator
+}
+traversal := q.BuildQuery()
+```
+
 ### WhereTraversal
 
 Adds a custom Gremlin traversal condition for advanced queries.
