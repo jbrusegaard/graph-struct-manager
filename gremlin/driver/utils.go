@@ -607,6 +607,17 @@ func getLabelFromValue(value any) string {
 func structToMap(
 	value any,
 ) (map[string]any, error) {
+	mapValue, _, err := structToMapWithNilFields(value, false)
+	return mapValue, err
+}
+
+// structToMapWithNilFields is structToMap that also returns the sorted
+// property names that an update must clear: see propertiesToClear. When
+// dropAllNil is true, every nil pointer field acts as if it had dropnil.
+// The names come from the same field walk, so both results use the same rules.
+func structToMapWithNilFields(
+	value any, dropAllNil bool,
+) (map[string]any, []string, error) {
 	// Get the reflection value
 	rv := reflect.ValueOf(value)
 
@@ -616,11 +627,13 @@ func structToMap(
 	}
 
 	if rv.Kind() != reflect.Struct {
-		return nil, errors.New("value is not a struct")
+		return nil, nil, errors.New("value is not a struct")
 	}
 
 	schema := schemaFor(rv.Type())
 	mapValue := make(map[string]any, len(schema.mapFields))
+	var nilFields []*fieldSchema
+	var omittedFields []string
 
 	for i := range schema.mapFields {
 		fieldSchema := &schema.mapFields[i]
@@ -631,6 +644,12 @@ func structToMap(
 		// other zero values are skipped. Unlike encoding/json, struct fields
 		// (e.g. a zero time.Time) are also omitted.
 		if fieldSchema.omitEmpty && fieldValue.IsZero() {
+			omittedFields = append(omittedFields, fieldSchema.tagName)
+			continue
+		}
+
+		if isNilDropNilCollection(fieldSchema, fieldValue) {
+			nilFields = append(nilFields, fieldSchema)
 			continue
 		}
 
@@ -639,6 +658,7 @@ func structToMap(
 		if fieldValue.Kind() == reflect.Pointer {
 			dereferenced := concreteValue(fieldValue)
 			if !dereferenced.IsValid() {
+				nilFields = append(nilFields, fieldSchema)
 				continue
 			}
 			fieldValue = dereferenced
@@ -665,7 +685,7 @@ func structToMap(
 		if fieldSchema.isSerializer {
 			serialized, err := serializeGremlinValue(fieldValue)
 			if err != nil {
-				return nil, fmt.Errorf("serialize property %q: %w", fieldSchema.tagName, err)
+				return nil, nil, fmt.Errorf("serialize property %q: %w", fieldSchema.tagName, err)
 			}
 			mapValue[fieldSchema.tagName] = serialized
 			continue
@@ -675,7 +695,8 @@ func structToMap(
 		mapValue[fieldSchema.tagName] = fieldValue.Interface()
 	}
 
-	return mapValue, nil
+	toClear := propertiesToClear(schema, nilFields, omittedFields, mapValue, dropAllNil)
+	return mapValue, toClear, nil
 }
 
 func validateStructPointerWithAnonymousVertex(value any) error {

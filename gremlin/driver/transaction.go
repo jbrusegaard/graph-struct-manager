@@ -75,6 +75,7 @@ func (driver *GremlinDriver) Begin() (*GremlinDriver, error) {
 		dbDriver:    driver.dbDriver,
 		idGenerator: driver.idGenerator,
 		debug:       driver.debug,
+		dropNil:     driver.dropNil,
 		tx:          tx,
 	}, nil
 }
