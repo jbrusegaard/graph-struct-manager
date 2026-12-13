@@ -851,7 +851,8 @@ users := driver.Model[TestVertex](db).
 
 A condition on `"id"` compares the element ID (a `hasId` step) for every operator, on vertices and
 edges: `Where("id", comparator.IN, ids)` selects exactly those elements. `CONTAINS` on `"id"`
-matches part of the string form of the ID.
+matches part of the string form of the ID. `GT`, `GTE`, `LT` and `LTE` on `"id"` compare a number as a number and a
+string as text (`"k10"` is before `"k2"`), so give the value in the type of the stored ID.
 
 `Where` rejects an operator that is not in the list above (the aliases `"eq"`, `"neq"`, `"gt"`,
 `"gte"`, `"lt"` and `"lte"` are also accepted). It also rejects `CONTAINS` with a value that is not

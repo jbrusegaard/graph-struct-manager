@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	gremlingo "github.com/apache/tinkerpop/gremlin-go/v3/driver"
 	"github.com/jbrusegaard/graph-struct-manager/comparator"
 	"github.com/jbrusegaard/graph-struct-manager/gremlin/driver"
 	"github.com/jbrusegaard/graph-struct-manager/gsmtypes"
@@ -127,6 +128,9 @@ func TestWhereIDOperatorsTranslation(t *testing.T) {
 		{"IN", comparator.IN, []string{"v1", "v2"}, "hasId(within(['v1','v2']))"},
 		{"WITHOUT", comparator.WITHOUT, []string{"v1", "v2"}, "hasId(without(['v1','v2']))"},
 		{"CONTAINS", comparator.CONTAINS, "v", "hasId(containing('v'))"},
+		{"GT with an int ID", comparator.GT, 7, "hasId(gt(7))"},
+		{"LT with an int64 ID", comparator.LT, int64(7), "hasId(lt(7))"},
+		{"IN with int IDs", comparator.IN, []int{7, 8}, "hasId(within([7,8]))"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -157,7 +161,111 @@ func TestWhereIDOperatorsTranslation(t *testing.T) {
 	}
 }
 
+// whereIDOperatorsOrderCheck runs the ordering operators on "id" against
+// three elements named a, b and c. The IDs must be in the order a < b < c
+// for the server. middle is the ID of b.
+func whereIDOperatorsOrderCheck[T any](
+	t *testing.T,
+	newQuery func() *driver.Query[T],
+	name func(T) string,
+	middle any,
+) {
+	t.Helper()
+	tests := []struct {
+		operator comparator.Comparator
+		want     []string
+	}{
+		{comparator.GT, []string{"c"}},
+		{comparator.GTE, []string{"b", "c"}},
+		{comparator.LT, []string{"a"}},
+		{comparator.LTE, []string{"a", "b"}},
+	}
+	for _, test := range tests {
+		results, err := newQuery().Where("id", test.operator, middle).Find()
+		if err != nil {
+			t.Fatalf("Where(id, %q, %v) Find() error = %v", test.operator, middle, err)
+		}
+		if got := whereIDOperatorsNames(t, results, name); !slices.Equal(got, test.want) {
+			t.Errorf("Where(id, %q, %v) = %v, want %v", test.operator, middle, got, test.want)
+		}
+	}
+}
+
+// whereIDOperatorsPeople creates the vertices a, b and c and returns their
+// IDs. It calls beforeCreate, if not nil, before it creates each vertex.
+func whereIDOperatorsPeople(
+	t *testing.T,
+	db *driver.GremlinDriver,
+	beforeCreate func(name string),
+) map[string]any {
+	t.Helper()
+	ids := map[string]any{}
+	for _, name := range []string{"a", "b", "c"} {
+		if beforeCreate != nil {
+			beforeCreate(name)
+		}
+		person := whereIDOperatorsPerson{Name: name}
+		if err := driver.Create(db, &person); err != nil {
+			t.Fatal(err)
+		}
+		ids[name] = person.ID
+	}
+	return ids
+}
+
+// whereIDOperatorsLinks creates the edges a, b and c from one vertex and
+// returns their IDs. It calls beforeCreate, if not nil, before it creates
+// each edge.
+func whereIDOperatorsLinks(
+	t *testing.T,
+	db *driver.GremlinDriver,
+	beforeCreate func(name string),
+) map[string]any {
+	t.Helper()
+	hub := whereIDOperatorsPerson{Name: "hub"}
+	if err := driver.Create(db, &hub); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]any{}
+	for _, name := range []string{"a", "b", "c"} {
+		target := whereIDOperatorsPerson{Name: "target-" + name}
+		if err := driver.Create(db, &target); err != nil {
+			t.Fatal(err)
+		}
+		if beforeCreate != nil {
+			beforeCreate(name)
+		}
+		link := whereIDOperatorsLink{Name: name}
+		if err := driver.CreateEdge(db, &link, &hub, &target); err != nil {
+			t.Fatal(err)
+		}
+		ids[name] = link.ID
+	}
+	return ids
+}
+
+func whereIDOperatorsPersonQuery(
+	db *driver.GremlinDriver,
+) func() *driver.Query[whereIDOperatorsPerson] {
+	return func() *driver.Query[whereIDOperatorsPerson] {
+		return driver.Model[whereIDOperatorsPerson](db)
+	}
+}
+
+func whereIDOperatorsLinkQuery(
+	db *driver.GremlinDriver,
+) func() *driver.Query[whereIDOperatorsLink] {
+	return func() *driver.Query[whereIDOperatorsLink] {
+		return driver.Edge[whereIDOperatorsLink](db)
+	}
+}
+
+func whereIDOperatorsPersonName(p whereIDOperatorsPerson) string { return p.Name }
+
+func whereIDOperatorsLinkName(l whereIDOperatorsLink) string { return l.Name }
+
 // TestWhereIDOperators runs every Where operator on "id" against a server.
+// The default graph of the test server gives each element a UUID ID.
 func TestWhereIDOperators(t *testing.T) {
 	db, openErr := driver.Open(DbURL, driver.Config{Driver: dbDriver})
 	if openErr != nil {
@@ -167,49 +275,73 @@ func TestWhereIDOperators(t *testing.T) {
 
 	t.Run("Vertices", func(t *testing.T) {
 		t.Cleanup(func() { cleanDB(t) })
-		ids := map[string]any{}
-		for _, name := range []string{"a", "b", "c"} {
-			person := whereIDOperatorsPerson{Name: name}
-			if err := driver.Create(db, &person); err != nil {
-				t.Fatal(err)
-			}
-			ids[name] = person.ID
-		}
-		whereIDOperatorsCheck(
-			t,
-			func() *driver.Query[whereIDOperatorsPerson] {
-				return driver.Model[whereIDOperatorsPerson](db)
-			},
-			func(p whereIDOperatorsPerson) string { return p.Name },
-			ids,
-		)
+		ids := whereIDOperatorsPeople(t, db, nil)
+		whereIDOperatorsCheck(t, whereIDOperatorsPersonQuery(db), whereIDOperatorsPersonName, ids)
 	})
 
 	t.Run("Edges", func(t *testing.T) {
 		t.Cleanup(func() { cleanDB(t) })
-		hub := whereIDOperatorsPerson{Name: "hub"}
-		if err := driver.Create(db, &hub); err != nil {
-			t.Fatal(err)
-		}
-		ids := map[string]any{}
-		for _, name := range []string{"a", "b", "c"} {
-			target := whereIDOperatorsPerson{Name: "target-" + name}
-			if err := driver.Create(db, &target); err != nil {
-				t.Fatal(err)
-			}
-			link := whereIDOperatorsLink{Name: name}
-			if err := driver.CreateEdge(db, &link, &hub, &target); err != nil {
-				t.Fatal(err)
-			}
-			ids[name] = link.ID
-		}
-		whereIDOperatorsCheck(
-			t,
-			func() *driver.Query[whereIDOperatorsLink] {
-				return driver.Edge[whereIDOperatorsLink](db)
-			},
-			func(l whereIDOperatorsLink) string { return l.Name },
-			ids,
-		)
+		ids := whereIDOperatorsLinks(t, db, nil)
+		whereIDOperatorsCheck(t, whereIDOperatorsLinkQuery(db), whereIDOperatorsLinkName, ids)
 	})
+}
+
+// TestWhereIDOperatorsIDTypes runs every Where operator on "id" against
+// elements with number IDs and with string IDs. The traversal source gAnyID
+// of the test server is a graph that stores an ID as the client sends it.
+func TestWhereIDOperatorsIDTypes(t *testing.T) {
+	tests := []struct {
+		name string
+		// ids are in the order a < b < c for the server.
+		ids map[string]any
+	}{
+		// As numbers 15 < 27 < 103. As text "103" would be first.
+		{"int", map[string]any{"a": 15, "b": 27, "c": 103}},
+		{"int64", map[string]any{"a": int64(15), "b": int64(27), "c": int64(103)}},
+		// As text "k10" < "k2" < "k3". By the number in the ID, k10 would be last.
+		{"string", map[string]any{"a": "k10", "b": "k2", "c": "k3"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var nextID any
+			db, openErr := driver.Open(DbURL, driver.Config{
+				Driver: dbDriver,
+				GremlinConnectionSettings: func(settings *gremlingo.DriverRemoteConnectionSettings) {
+					settings.TraversalSource = "gAnyID"
+				},
+				// The server makes the ID when the generator returns nil.
+				IDGenerator: func() any {
+					id := nextID
+					nextID = nil
+					return id
+				},
+			})
+			if openErr != nil {
+				t.Fatal(openErr)
+			}
+			defer db.Close()
+			useID := func(name string) { nextID = test.ids[name] }
+			clean := func() {
+				if err := <-db.G().V().Drop().Iterate(); err != nil {
+					t.Errorf("drop vertices of gAnyID: %v", err)
+				}
+			}
+
+			t.Run("Vertices", func(t *testing.T) {
+				t.Cleanup(clean)
+				ids := whereIDOperatorsPeople(t, db, useID)
+				newQuery := whereIDOperatorsPersonQuery(db)
+				whereIDOperatorsOrderCheck(t, newQuery, whereIDOperatorsPersonName, ids["b"])
+				whereIDOperatorsCheck(t, newQuery, whereIDOperatorsPersonName, ids)
+			})
+
+			t.Run("Edges", func(t *testing.T) {
+				t.Cleanup(clean)
+				ids := whereIDOperatorsLinks(t, db, useID)
+				newQuery := whereIDOperatorsLinkQuery(db)
+				whereIDOperatorsOrderCheck(t, newQuery, whereIDOperatorsLinkName, ids["b"])
+				whereIDOperatorsCheck(t, newQuery, whereIDOperatorsLinkName, ids)
+			})
+		})
+	}
 }
