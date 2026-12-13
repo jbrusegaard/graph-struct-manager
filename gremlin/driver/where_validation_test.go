@@ -96,12 +96,11 @@ func TestWhereValidationTranslation(t *testing.T) {
 			wantGremlin: "g.V().hasLabel('user').hasId('v1')",
 		},
 		{
-			// Current behaviour, not a contract: a follow-up change uses hasId here.
-			name: "NEQ on id currently uses has",
+			name: "NEQ on id uses hasId",
 			build: func(db *driver.GremlinDriver) whereValidationQuery {
 				return driver.Model[whereValidationUser](db).Where("id", comparator.NEQ, "v1")
 			},
-			wantGremlin: "g.V().hasLabel('user').has('id',neq('v1'))",
+			wantGremlin: "g.V().hasLabel('user').hasId(neq('v1'))",
 		},
 		{
 			name: "NEQ",
@@ -197,14 +196,6 @@ func TestWhereValidationTranslation(t *testing.T) {
 					Where("name", comparator.IN, []string{"a", "b"})
 			},
 			wantGremlin: "g.V().hasLabel('user').has('name',within(['a','b']))",
-		},
-		{
-			name: "IN with untyped nil keeps a list with one item",
-			build: func(db *driver.GremlinDriver) whereValidationQuery {
-				return driver.Model[whereValidationUser](db).Where("name", comparator.IN, nil)
-			},
-			// The translator writes the list with one nil item without brackets.
-			wantGremlin: "g.V().hasLabel('user').has('name',within(null))",
 		},
 		{
 			name: "IN with one value",
@@ -321,6 +312,28 @@ func TestWhereValidationTranslation(t *testing.T) {
 			wantErr: driver.ErrContainsNotStringWhereValidationForTest,
 			wantErrText: `where tags: operator "contains": value must be a string, got []string; ` +
 				`to match an element of a slice field, use comparator.EQ`,
+		},
+		// Before the fix, an empty list gave has('name',) and an untyped nil
+		// gave has('name',within(null)).
+		{
+			name: "IN with an empty slice",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				return driver.Model[whereValidationUser](
+					db,
+				).Where("name", comparator.IN, []string{})
+			},
+			wantErr: driver.ErrEmptyValueListWhereValidationForTest,
+			wantErrText: `where name: operator "in": value must contain at least one item, ` +
+				`got an empty []string; check for an empty list before the query`,
+		},
+		{
+			name: "IN with untyped nil",
+			build: func(db *driver.GremlinDriver) whereValidationQuery {
+				return driver.Model[whereValidationUser](db).Where("name", comparator.IN, nil)
+			},
+			wantErr: driver.ErrEmptyValueListWhereValidationForTest,
+			wantErrText: `where name: operator "in": value must contain at least one item, ` +
+				`got nil; check for an empty list before the query`,
 		},
 		{
 			name: "IN with a nil pointer to a slice",

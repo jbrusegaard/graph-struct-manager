@@ -32,3 +32,6 @@ func NewOfflineDriverWhereValidationForTest(logger appLogger.Logger) *GremlinDri
 func TranslateWhereValidationForTest(traversal *gremlingo.GraphTraversal) (string, error) {
 	return traversalTranslator.Translate(traversal.Bytecode)
 }
+
+// ErrEmptyValueListWhereValidationForTest exposes errEmptyValueList.
+var ErrEmptyValueListWhereValidationForTest = errEmptyValueList
