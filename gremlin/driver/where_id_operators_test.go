@@ -1,6 +1,7 @@
 package driver_test
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -108,6 +109,27 @@ func whereIDOperatorsCheck[T any](
 	}
 }
 
+// whereIDOperatorsRejected checks that the query has the given error and
+// that BuildQuery gives no traversal.
+func whereIDOperatorsRejected[T any](
+	t *testing.T,
+	kind string,
+	query *driver.Query[T],
+	want string,
+) {
+	t.Helper()
+	err := query.Err()
+	if !errors.Is(err, driver.ErrEmptyValueListWhereValidationForTest) {
+		t.Errorf("%s query Err() = %v, want the empty list error", kind, err)
+	} else if err.Error() != want {
+		t.Errorf("%s query Err() = %q, want %q", kind, err, want)
+	}
+	if traversal := query.BuildQuery(); traversal != nil {
+		got, _ := driver.TranslateWhereValidationForTest(traversal)
+		t.Errorf("%s query BuildQuery() = %s, want nil", kind, got)
+	}
+}
+
 // TestWhereIDOperatorsTranslation checks that every operator on "id" gives a
 // hasId step. A has('id', ...) step would look for a property named "id",
 // which GSM elements do not have.
@@ -117,20 +139,76 @@ func TestWhereIDOperatorsTranslation(t *testing.T) {
 		operator comparator.Comparator
 		value    any
 		want     string
+		// wantErrText is the text of Err() for a value that Where rejects.
+		// BuildQuery then gives no traversal.
+		wantErrText string
 	}{
-		{"EQ", comparator.EQ, "v1", "hasId('v1')"},
-		{"NEQ", comparator.NEQ, "v1", "hasId(neq('v1'))"},
-		{"neq alias", "neq", "v1", "hasId(neq('v1'))"},
-		{"GT", comparator.GT, "v1", "hasId(gt('v1'))"},
-		{"GTE", comparator.GTE, "v1", "hasId(gte('v1'))"},
-		{"LT", comparator.LT, "v1", "hasId(lt('v1'))"},
-		{"LTE", comparator.LTE, "v1", "hasId(lte('v1'))"},
-		{"IN", comparator.IN, []string{"v1", "v2"}, "hasId(within(['v1','v2']))"},
-		{"WITHOUT", comparator.WITHOUT, []string{"v1", "v2"}, "hasId(without(['v1','v2']))"},
-		{"CONTAINS", comparator.CONTAINS, "v", "hasId(containing('v'))"},
-		{"GT with an int ID", comparator.GT, 7, "hasId(gt(7))"},
-		{"LT with an int64 ID", comparator.LT, int64(7), "hasId(lt(7))"},
-		{"IN with int IDs", comparator.IN, []int{7, 8}, "hasId(within([7,8]))"},
+		{name: "EQ", operator: comparator.EQ, value: "v1", want: "hasId('v1')"},
+		{name: "NEQ", operator: comparator.NEQ, value: "v1", want: "hasId(neq('v1'))"},
+		{name: "neq alias", operator: "neq", value: "v1", want: "hasId(neq('v1'))"},
+		{name: "GT", operator: comparator.GT, value: "v1", want: "hasId(gt('v1'))"},
+		{name: "GTE", operator: comparator.GTE, value: "v1", want: "hasId(gte('v1'))"},
+		{name: "LT", operator: comparator.LT, value: "v1", want: "hasId(lt('v1'))"},
+		{name: "LTE", operator: comparator.LTE, value: "v1", want: "hasId(lte('v1'))"},
+		{
+			name:     "IN",
+			operator: comparator.IN,
+			value:    []string{"v1", "v2"},
+			want:     "hasId(within(['v1','v2']))",
+		},
+		{
+			name:     "WITHOUT",
+			operator: comparator.WITHOUT,
+			value:    []string{"v1", "v2"},
+			want:     "hasId(without(['v1','v2']))",
+		},
+		{
+			name:     "CONTAINS",
+			operator: comparator.CONTAINS,
+			value:    "v",
+			want:     "hasId(containing('v'))",
+		},
+		{name: "GT with an int ID", operator: comparator.GT, value: 7, want: "hasId(gt(7))"},
+		{
+			name:     "LT with an int64 ID",
+			operator: comparator.LT,
+			value:    int64(7),
+			want:     "hasId(lt(7))",
+		},
+		{
+			name:     "IN with int IDs",
+			operator: comparator.IN,
+			value:    []int{7, 8},
+			want:     "hasId(within([7,8]))",
+		},
+		// An empty list would give hasId() with no argument, and that step
+		// matches every element. Before the fix, Where("id", WITHOUT, ids)
+		// with no IDs selected all elements of the label.
+		{
+			name: "IN with an empty list", operator: comparator.IN, value: []any{},
+			wantErrText: `where id: operator "in": value must contain at least one item, ` +
+				`got an empty []interface {}; check for an empty list before the query`,
+		},
+		{
+			name: "WITHOUT with an empty list", operator: comparator.WITHOUT, value: []string{},
+			wantErrText: `where id: operator "without": value must contain at least one item, ` +
+				`got an empty []string; check for an empty list before the query`,
+		},
+		{
+			name: "WITHOUT with a nil slice", operator: comparator.WITHOUT, value: []string(nil),
+			wantErrText: `where id: operator "without": value must contain at least one item, ` +
+				`got an empty []string; check for an empty list before the query`,
+		},
+		{
+			name: "IN with a pointer to an empty list", operator: comparator.IN, value: &[]int{},
+			wantErrText: `where id: operator "in": value must contain at least one item, ` +
+				`got an empty *[]int; check for an empty list before the query`,
+		},
+		{
+			name: "WITHOUT with untyped nil", operator: comparator.WITHOUT, value: nil,
+			wantErrText: `where id: operator "without": value must contain at least one item, ` +
+				`got nil; check for an empty list before the query`,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -139,6 +217,14 @@ func TestWhereIDOperatorsTranslation(t *testing.T) {
 			vertexQuery := driver.Model[whereIDOperatorsPerson](
 				db,
 			).Where("id", test.operator, test.value)
+			edgeQuery := driver.Edge[whereIDOperatorsLink](
+				db,
+			).Where("id", test.operator, test.value)
+			if test.wantErrText != "" {
+				whereIDOperatorsRejected(t, "vertex", vertexQuery, test.wantErrText)
+				whereIDOperatorsRejected(t, "edge", edgeQuery, test.wantErrText)
+				return
+			}
 			got, err := driver.TranslateWhereValidationForTest(vertexQuery.BuildQuery())
 			if err != nil {
 				t.Fatalf("translate: %v", err)
@@ -147,9 +233,6 @@ func TestWhereIDOperatorsTranslation(t *testing.T) {
 				t.Errorf("vertex query = %s, want %s", got, want)
 			}
 
-			edgeQuery := driver.Edge[whereIDOperatorsLink](
-				db,
-			).Where("id", test.operator, test.value)
 			got, err = driver.TranslateWhereValidationForTest(edgeQuery.BuildQuery())
 			if err != nil {
 				t.Fatalf("translate: %v", err)
@@ -322,6 +405,13 @@ func TestWhereIDOperatorsIDTypes(t *testing.T) {
 				t.Fatal(openErr)
 			}
 			defer db.Close()
+			if _, err := db.G().V().Limit(1).ToList(); err != nil {
+				t.Fatalf(
+					"traversal source gAnyID is not available: %v; the test server is from "+
+						"before gAnyID was added, rebuild it with: docker compose up -d --build",
+					err,
+				)
+			}
 			useID := func(name string) { nextID = test.ids[name] }
 			clean := func() {
 				if err := <-db.G().V().Drop().Iterate(); err != nil {

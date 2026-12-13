@@ -50,8 +50,10 @@ type Query[T any] struct {
 
 type QueryCondition struct {
 	field string
-	// predicate is the second argument of the has step. Where computes it
-	// with conditionPredicate, so an unsupported operator never gets here.
+	// predicate is the second argument of the has step or, for a condition
+	// on "id", the argument of the hasId step. For EQ on "id" it is the ID
+	// itself. Where computes it with conditionPredicate, so an unsupported
+	// operator never gets here.
 	predicate any
 	// idLookup is true for a condition on "id". Such a condition uses hasId
 	// for every operator, because "id" is the element ID, not a property.
@@ -64,6 +66,7 @@ var (
 	errContainsNotString   = errors.New("value must be a string")
 	errNilTraversal        = errors.New("traversal is nil")
 	errNilPointerValue     = errors.New("value must not be a nil pointer")
+	errEmptyValueList      = errors.New("value must contain at least one item")
 )
 
 // containsText returns the text for a CONTAINS condition. It accepts a string,
@@ -152,6 +155,11 @@ func conditionPredicate(operator comparator.Comparator, value any) (any, error) 
 // conditionValues converts a slice value to []any for P.Within and
 // P.Without. A value that is not a slice becomes a list with one item.
 // A non-nil pointer is followed. A nil pointer is an error.
+//
+// An empty slice and an untyped nil are errors. A predicate with no items
+// gives a step with no argument, and hasId() matches every element.
+// Example: Where("id", comparator.WITHOUT, ids).Delete() with no IDs would
+// delete all elements of the label.
 func conditionValues(value any) ([]any, error) {
 	rv, err := derefNonNil(value, errNilPointerValue)
 	if err != nil {
@@ -160,14 +168,23 @@ func conditionValues(value any) ([]any, error) {
 	var sliceValue []any
 	switch {
 	case rv.Kind() == reflect.Slice:
+		if rv.Len() == 0 {
+			return nil, fmt.Errorf(
+				"%w, got an empty %T; check for an empty list before the query",
+				errEmptyValueList,
+				value,
+			)
+		}
 		for i := range rv.Len() {
 			sliceValue = append(sliceValue, rv.Index(i).Interface())
 		}
 	case rv.IsValid():
 		sliceValue = append(sliceValue, rv.Interface())
 	default:
-		// An untyped nil stays a list with one nil item, as before.
-		sliceValue = append(sliceValue, value)
+		return nil, fmt.Errorf(
+			"%w, got nil; check for an empty list before the query",
+			errEmptyValueList,
+		)
 	}
 	return sliceValue, nil
 }

@@ -858,7 +858,8 @@ string as text (`"k10"` is before `"k2"`), so give the value in the type of the 
 `"gte"`, `"lt"` and `"lte"` are also accepted). It also rejects `CONTAINS` with a value that is not
 a string after serialization. A named string type and a non-nil `*string` are accepted.
 For a slice value, the error tells you to use `comparator.EQ` to match an element of a slice field.
-`IN` and `WITHOUT` follow a non-nil pointer to a slice; a nil pointer is an error.
+`IN` and `WITHOUT` follow a non-nil pointer to a slice; a nil pointer is an error. An empty list
+and a `nil` value are also errors, so check for an empty list before the query.
 `WhereTraversal(nil)` and `PreQuery(nil)` are also errors. The query keeps the first error. The
 terminal methods (`Find`, `Take`, `Count`, `Delete`, `Updates`, and so on) then return the error
 and send no traversal. `BuildQuery` returns nil when the query has any error (also from `Edge`,
