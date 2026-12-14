@@ -1317,6 +1317,14 @@ youngUsers := driver.Model[TestVertex](db).
     OrderBy("age", driver.Asc)
 ```
 
+`OrderBy` applies to every terminal method. `Find`, `Take`, `Count`, `Delete`, `Updates` and
+`RemoveProperties` select the same elements in the same order, also with `Select`, `Offset`, `Limit`
+and `Range`.
+
+- `OrderBy("id", ...)` orders by the element ID.
+- An element that does not have the order property stays in the result. Such elements are first
+  for `driver.Asc` and last for `driver.Desc`.
+
 
 ### Find
 
