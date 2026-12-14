@@ -458,13 +458,15 @@ func (q *Query[T]) Find() ([]T, error) {
 	if err := q.Err(); err != nil {
 		return nil, err
 	}
-	query := q.buildBaseQuery()
+	// Order and limit the elements before the step that reads their
+	// properties. If the order step came after it, the step would see only
+	// the selected properties, and the order field can be absent from them.
+	query := q.BuildQuery()
 	if len(q.selectedFields) > 0 {
 		query = ToMapTraversal(query, q.subTraversals, q.selectedFields...)
 	} else {
 		query = ToMapTraversal(query, q.subTraversals, true)
 	}
-	query = q.doOrderSkipRange(query)
 	q.db.logTraversal(query)
 	queryResults, err := query.ToList()
 	if err != nil {
@@ -493,13 +495,15 @@ func (q *Query[T]) Take() (T, error) {
 	if err := q.Err(); err != nil {
 		return v, err
 	}
-	query := q.buildBaseQuery()
+	// Order and limit the elements before the step that reads their
+	// properties. If the order step came after it, the step would see only
+	// the selected properties, and the order field can be absent from them.
+	query := q.BuildQuery()
 	if len(q.selectedFields) > 0 {
 		query = ToMapTraversal(query, q.subTraversals, q.selectedFields...)
 	} else {
 		query = ToMapTraversal(query, q.subTraversals, true)
 	}
-	query = q.doOrderSkipRange(query)
 	q.db.logTraversal(query)
 	result, err := query.Next()
 	if err != nil {
@@ -897,13 +901,75 @@ func (q *Query[T]) startEndpointTraversal() *gremlingo.GraphTraversal {
 	}
 }
 
+// applyOrder adds the order step for OrderBy.
+//
+// The field "id" is the element ID, not a property, so it uses T.id.
+//
+// For a property, order().by('rank') removes each element that does not
+// have the property "rank". Count, Delete, Updates and RemoveProperties
+// would then not see those elements. Thus, for a field that can be absent,
+// the step has two keys, and each key has a value for every element:
+//  1. 1 if the element has the property, 0 if not;
+//  2. the value of the property, or 0 if the element does not have it.
+//
+// Both keys use the direction of OrderBy. Elements without the property are
+// first for Asc and last for Desc. The second key compares only elements
+// with the same first key, so it does not compare a value with the 0.
+//
+// A field that Save always writes keeps the plain step order().by('name').
+// A server can use an index for the plain step, and possibly not for a key
+// that is a traversal.
+func (q *Query[T]) applyOrder(query *gremlingo.GraphTraversal) *gremlingo.GraphTraversal {
+	direction := Order.Asc
+	if q.orderBy.desc {
+		direction = Order.Desc
+	}
+	field := q.orderBy.field
+	if field == "id" {
+		return query.Order().By(gremlingo.T.Id, direction)
+	}
+	if !orderFieldCanBeAbsent[T](field) {
+		return query.Order().By(field, direction)
+	}
+	hasProperty := anonymousTraversal.Choose(
+		anonymousTraversal.Has(field),
+		anonymousTraversal.Constant(1),
+		anonymousTraversal.Constant(0),
+	)
+	value := anonymousTraversal.Coalesce(
+		anonymousTraversal.Values(field),
+		anonymousTraversal.Constant(0),
+	)
+	return query.Order().By(hasProperty, direction).By(value, direction)
+}
+
+// orderFieldCanBeAbsent returns false only if structToMap writes the
+// property for every value of T. It returns true for:
+//   - a property that is not in the struct tags of T;
+//   - an omitempty field;
+//   - a pointer field (a nil pointer is not written);
+//   - a slice or map field (an empty one can have no property);
+//   - the embedded last_modified field of a model that does not use it.
+func orderFieldCanBeAbsent[T any](field string) bool {
+	rt := reflect.TypeFor[T]()
+	if rt.Kind() == reflect.Pointer {
+		rt = rt.Elem()
+	}
+	schema := schemaFor(rt)
+	fieldSchema, ok := schema.mapFieldByTag(field)
+	if !ok || fieldSchema.omitEmpty {
+		return true
+	}
+	if field == gsmtypes.LastModified && field != schema.lastModifiedProperty {
+		return true
+	}
+	kind := rt.FieldByIndex(fieldSchema.index).Type.Kind()
+	return kind == reflect.Pointer || kind == reflect.Slice || kind == reflect.Map
+}
+
 func (q *Query[T]) doOrderSkipRange(query *gremlingo.GraphTraversal) *gremlingo.GraphTraversal {
 	if q.orderBy != nil {
-		if q.orderBy.desc {
-			query.Order().By(q.orderBy.field, Order.Desc)
-		} else {
-			query.Order().By(q.orderBy.field, Order.Asc)
-		}
+		query = q.applyOrder(query)
 	}
 
 	// Apply offset

@@ -1317,6 +1317,17 @@ youngUsers := driver.Model[TestVertex](db).
     OrderBy("age", driver.Asc)
 ```
 
+`OrderBy` applies to every terminal method. `Find`, `Take`, `Count`, `Delete`, `Updates` and
+`RemoveProperties` select the same elements in the same order, also with `Select`, `Offset`, `Limit`
+and `Range`.
+
+- `OrderBy("id", ...)` orders by the element ID.
+- For a field that can be absent (a pointer, slice, map or `omitempty` field, or a property that is
+  not in the struct), an element that does not have the property stays in the result. Such elements
+  are first for `driver.Asc` and last for `driver.Desc`.
+- For a field that `Save` always writes, an element that does not have the property is not in the
+  result. This occurs only if something other than GSM wrote the element.
+
 
 ### Find
 
