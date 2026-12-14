@@ -33,6 +33,20 @@ type orderLink struct {
 
 func (orderLink) Label() string { return "order_link" }
 
+// orderOptionalKinds has one field of each kind that Save does not always
+// write. TestOrderByTranslation uses it.
+type orderOptionalKinds struct {
+	gsmtypes.Vertex
+
+	Name  string         `gremlin:"name"`
+	Nick  *string        `gremlin:"nick"`
+	Score int            `gremlin:"score,omitempty"`
+	Tags  []string       `gremlin:"tags"`
+	Attrs map[string]int `gremlin:"attrs"`
+}
+
+func (orderOptionalKinds) Label() string { return "order_kinds" }
+
 // orderRows are the elements of the tests, as name, sort and rank. A rank
 // of 0 means that the element does not have the property.
 var orderRows = []struct {
@@ -405,53 +419,61 @@ func orderByIDCheck[T any](
 }
 
 // TestOrderByTranslation checks the exact order step, without a server.
+// A field that Save always writes has the plain step. A field that can be
+// absent has the step with two keys, which keeps every element.
 func TestOrderByTranslation(t *testing.T) {
+	const start = "g.V().hasLabel('order_kinds').order()"
+	twoKeys := func(field, direction string) string {
+		return ".by(choose(has('" + field + "'),constant(1),constant(0))," + direction + ")" +
+			".by(coalesce(values('" + field + "'),constant(0))," + direction + ")"
+	}
 	tests := []struct {
 		name  string
-		build func(q *driver.Query[orderItem]) *driver.Query[orderItem]
+		field string
+		order driver.GremlinOrder
 		want  string
 	}{
+		{"field that is always written, ascending", "name", driver.Asc, ".by('name',asc)"},
+		{"field that is always written, descending", "name", driver.Desc, ".by('name',desc)"},
+		{"created_at of the embedded Vertex", "created_at", driver.Asc, ".by('created_at',asc)"},
 		{
-			name: "property, ascending",
-			build: func(q *driver.Query[orderItem]) *driver.Query[orderItem] {
-				return q.OrderBy("rank", driver.Asc)
-			},
-			want: "g.V().hasLabel('order_item').order().by(choose(has('rank'),constant(1),constant(0)),asc).by(coalesce(values('rank'),constant(0)),asc)",
+			"last_modified of the embedded Vertex",
+			"last_modified",
+			driver.Desc,
+			".by('last_modified',desc)",
 		},
-		{
-			name: "property, descending, with Offset and Limit",
-			build: func(q *driver.Query[orderItem]) *driver.Query[orderItem] {
-				return q.OrderBy("rank", driver.Desc).Offset(2).Limit(5)
-			},
-			want: "g.V().hasLabel('order_item').order().by(choose(has('rank'),constant(1),constant(0)),desc).by(coalesce(values('rank'),constant(0)),desc).skip(2).limit(5)",
-		},
-		{
-			name: "id, ascending",
-			build: func(q *driver.Query[orderItem]) *driver.Query[orderItem] {
-				return q.OrderBy("id", driver.Asc)
-			},
-			want: "g.V().hasLabel('order_item').order().by(id,asc)",
-		},
-		{
-			name: "id, descending",
-			build: func(q *driver.Query[orderItem]) *driver.Query[orderItem] {
-				return q.OrderBy("id", driver.Desc)
-			},
-			want: "g.V().hasLabel('order_item').order().by(id,desc)",
-		},
+		{"id, ascending", "id", driver.Asc, ".by(id,asc)"},
+		{"id, descending", "id", driver.Desc, ".by(id,desc)"},
+		{"pointer field, ascending", "nick", driver.Asc, twoKeys("nick", "asc")},
+		{"pointer field, descending", "nick", driver.Desc, twoKeys("nick", "desc")},
+		{"omitempty field", "score", driver.Asc, twoKeys("score", "asc")},
+		{"slice field", "tags", driver.Asc, twoKeys("tags", "asc")},
+		{"map field", "attrs", driver.Asc, twoKeys("attrs", "asc")},
+		{"property that is not in the struct", "other", driver.Asc, twoKeys("other", "asc")},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			db := driver.NewOfflineDriverWhereValidationForTest(&whereValidationLogger{})
-			got, err := driver.TranslateWhereValidationForTest(
-				test.build(driver.Model[orderItem](db)).BuildQuery(),
-			)
+			query := driver.Model[orderOptionalKinds](db).OrderBy(test.field, test.order)
+			got, err := driver.TranslateWhereValidationForTest(query.BuildQuery())
 			if err != nil {
 				t.Fatalf("translate: %v", err)
 			}
-			if got != test.want {
-				t.Errorf("traversal = %s, want %s", got, test.want)
+			if want := start + test.want; got != want {
+				t.Errorf("traversal = %s, want %s", got, want)
 			}
 		})
 	}
+
+	t.Run("Offset and Limit come after the order step", func(t *testing.T) {
+		db := driver.NewOfflineDriverWhereValidationForTest(&whereValidationLogger{})
+		query := driver.Model[orderOptionalKinds](db).OrderBy("name", driver.Asc).Offset(2).Limit(5)
+		got, err := driver.TranslateWhereValidationForTest(query.BuildQuery())
+		if err != nil {
+			t.Fatalf("translate: %v", err)
+		}
+		if want := start + ".by('name',asc).skip(2).limit(5)"; got != want {
+			t.Errorf("traversal = %s, want %s", got, want)
+		}
+	})
 }
