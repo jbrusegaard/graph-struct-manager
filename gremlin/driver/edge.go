@@ -3,6 +3,8 @@ package driver
 import (
 	"errors"
 	"fmt"
+	"math/big"
+	"reflect"
 	"time"
 
 	gremlingo "github.com/apache/tinkerpop/gremlin-go/v3/driver"
@@ -132,21 +134,162 @@ func updateEdge[E any](db *GremlinDriver, value *E) error {
 	return runAfterUpdateHook(db, value)
 }
 
-// resolveEndpointID resolves a CreateEdge/SaveEdge endpoint into a vertex ID.
-// GSM vertex structs contribute their ID; any other non-nil value is treated
-// as a raw vertex ID.
+// resolveEndpointID resolves a CreateEdge/SaveEdge or From/To endpoint into a
+// vertex ID. A GSM vertex struct, by pointer or by value, gives its ID. A
+// struct that is not a vertex and a nil pointer give an error. Any other
+// value is a raw vertex ID.
 func resolveEndpointID(endpoint any) (any, error) {
 	if endpoint == nil {
 		return nil, errors.New("endpoint is nil")
 	}
-	if vertex, ok := endpoint.(gsmtypes.VertexType); ok {
-		id := vertex.GetVertexID()
-		if id == nil {
-			return nil, errors.New("vertex has no id (was it created?)")
-		}
-		return id, nil
+	vertex, isVertex, err := endpointVertex(endpoint)
+	if err != nil {
+		return nil, err
 	}
-	return endpoint, nil
+	if !isVertex {
+		return rawEndpointID(endpoint), nil
+	}
+	id := vertex.GetVertexID()
+	if id == nil {
+		return nil, errors.New("vertex has no id (was it created?)")
+	}
+	return id, nil
+}
+
+var vertexInterfaceType = reflect.TypeFor[gsmtypes.VertexType]()
+
+// rawIDStructTypes holds the struct types that pass through as raw vertex IDs.
+// Gremlin accepts a vertex object in place of its ID. gremlin-go writes
+// *big.Int as a BigInteger and sends a Binding as a bytecode parameter.
+// Other gremlin-go types, for example *Edge or *GraphTraversal, are not IDs.
+var rawIDStructTypes = map[reflect.Type]bool{
+	reflect.TypeFor[*gremlingo.Vertex]():  true,
+	reflect.TypeFor[*big.Int]():           true,
+	reflect.TypeFor[*gremlingo.Binding](): true,
+	reflect.TypeFor[gremlingo.Binding]():  true,
+}
+
+// endpointVertex returns the GSM vertex in endpoint and true. It returns false
+// when endpoint is a raw vertex ID, and an error for a value that is neither.
+func endpointVertex(endpoint any) (gsmtypes.VertexType, bool, error) {
+	value, err := dereferenceEndpoint(reflect.ValueOf(endpoint))
+	if err != nil {
+		return nil, false, err
+	}
+	switch {
+	case value.Type().Implements(vertexInterfaceType):
+	case reflect.PointerTo(value.Type()).Implements(vertexInterfaceType):
+		// The gsmtypes.Vertex methods have pointer receivers, so a vertex
+		// struct passed by value does not implement VertexType. Read its ID
+		// through an addressable copy.
+		addressable := reflect.New(value.Type())
+		addressable.Elem().Set(value)
+		value = addressable
+	case value.Kind() == reflect.Struct && !rawIDStructTypes[reflect.TypeOf(endpoint)]:
+		return nil, false, fmt.Errorf(
+			"endpoint of type %T is not a GSM vertex and cannot be a vertex id;"+
+				" pass a struct that embeds gsmtypes.Vertex, or its ID",
+			endpoint,
+		)
+	default:
+		return nil, false, nil
+	}
+	// A nil embedded vertex pointer makes the promoted GetVertexID panic. A
+	// direct check finds it before the call, so no recover is necessary and
+	// the error can name the field type.
+	if embedded := nilEmbeddedVertex(value); embedded != nil {
+		return nil, false, fmt.Errorf(
+			"endpoint of type %T has a nil embedded %s;"+
+				" set it, or embed gsmtypes.Vertex by value",
+			endpoint, embedded,
+		)
+	}
+	vertex, ok := reflect.TypeAssert[gsmtypes.VertexType](value)
+	return vertex, ok, nil
+}
+
+// rawIDBaseTypes holds the string and integer base types. A named type of
+// one of these kinds converts to the base type with the same kind.
+var rawIDBaseTypes = []reflect.Type{
+	reflect.TypeFor[string](),
+	reflect.TypeFor[int](),
+	reflect.TypeFor[int8](),
+	reflect.TypeFor[int16](),
+	reflect.TypeFor[int32](),
+	reflect.TypeFor[int64](),
+	reflect.TypeFor[uint](),
+	reflect.TypeFor[uint8](),
+	reflect.TypeFor[uint16](),
+	reflect.TypeFor[uint32](),
+	reflect.TypeFor[uint64](),
+}
+
+// rawEndpointID returns a raw vertex ID in a form that gremlin-go can send.
+// The gremlin-go serializer selects the type by an exact type match, so it
+// rejects pointers and named types such as `type PersonID string`. Thus
+// this function follows pointers and converts a named string or integer to
+// its base type. The allow-listed struct types stay unchanged. The caller
+// rejects nil pointers before this function.
+func rawEndpointID(endpoint any) any {
+	if rawIDStructTypes[reflect.TypeOf(endpoint)] {
+		return endpoint
+	}
+	value := reflect.ValueOf(endpoint)
+	for value.Kind() == reflect.Pointer {
+		value = value.Elem()
+	}
+	for _, baseType := range rawIDBaseTypes {
+		if value.Kind() == baseType.Kind() {
+			return value.Convert(baseType).Interface()
+		}
+	}
+	return value.Interface()
+}
+
+// dereferenceEndpoint removes pointer levels from value. It stops at a pointer
+// that implements VertexType, because the vertex methods need the pointer.
+// A nil pointer at any level can never identify a vertex, so it is an error.
+// The nil check also prevents a panic in the promoted GetVertexID.
+func dereferenceEndpoint(value reflect.Value) (reflect.Value, error) {
+	for value.Kind() == reflect.Pointer {
+		if value.IsNil() {
+			return value, fmt.Errorf("endpoint is a nil %s", value.Type())
+		}
+		if value.Type().Implements(vertexInterfaceType) {
+			return value, nil
+		}
+		value = value.Elem()
+	}
+	return value, nil
+}
+
+// nilEmbeddedVertex returns the type of a nil embedded pointer or interface
+// that supplies the VertexType methods of value, for example a nil
+// *gsmtypes.Vertex. It returns nil when there is no such field.
+func nilEmbeddedVertex(value reflect.Value) reflect.Type {
+	for value.Kind() == reflect.Pointer {
+		value = value.Elem()
+	}
+	if value.Kind() != reflect.Struct {
+		return nil
+	}
+	for i := range value.NumField() {
+		if !value.Type().Field(i).Anonymous {
+			continue
+		}
+		field := value.Field(i)
+		nilable := field.Kind() == reflect.Pointer || field.Kind() == reflect.Interface
+		if nilable && field.IsNil() {
+			if field.Type().Implements(vertexInterfaceType) {
+				return field.Type()
+			}
+			continue
+		}
+		if embedded := nilEmbeddedVertex(field); embedded != nil {
+			return embedded
+		}
+	}
+	return nil
 }
 
 // applyEdgeProperties appends Property steps for edge properties. Edge
