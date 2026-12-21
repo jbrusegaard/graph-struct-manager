@@ -1323,6 +1323,17 @@ youngUsers := driver.Model[TestVertex](db).
     OrderBy("age", driver.Asc)
 ```
 
+`OrderBy` applies to every terminal method. `Find`, `Take`, `Count`, `Delete`, `Updates` and
+`RemoveProperties` select the same elements in the same order, also with `Select`, `Offset`, `Limit`
+and `Range`.
+
+- `OrderBy("id", ...)` orders by the element ID.
+- `OrderBy` on an `AddSubTraversal` alias orders by the computed value.
+- An element that does not have the property stays in the result, for example when the value was nil
+  or when the element is older than the field. Such elements are first for `driver.Asc` and last for
+  `driver.Desc`. To leave them out, add `WhereTraversal(gremlingo.T__.Has("age"))`.
+- The order step uses a traversal as its key, so a server possibly does not use a property index
+  for it.
 
 ### Find
 
