@@ -3,6 +3,7 @@ package driver
 import (
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 
 	gremlingo "github.com/apache/tinkerpop/gremlin-go/v3/driver"
@@ -418,6 +419,7 @@ func safeConvertible(from, t reflect.Type) bool {
 // character (byte('A') is "A"), which is the intended semantics and keeps a
 // []byte element-wise into a []string field loading as characters, so it
 // stays on the plain Convert path.
+// A number that is out of range for t does not convert (see numberFits).
 func convertValue(src reflect.Value, t reflect.Type) (reflect.Value, bool) {
 	if !src.IsValid() {
 		return reflect.Value{}, false
@@ -432,10 +434,77 @@ func convertValue(src reflect.Value, t reflect.Type) (reflect.Value, bool) {
 		text := fmt.Sprint(src.Interface())
 		return reflect.ValueOf(text).Convert(t), true
 	}
-	if !safeConvertible(src.Type(), t) {
+	if !safeConvertible(src.Type(), t) || !numberFits(src, t) {
 		return reflect.Value{}, false
 	}
 	return src.Convert(t), true
+}
+
+// numberFits reports whether the number src is in the range of the numeric
+// type t. reflect.Value.Convert gives no error for a number out of range: it
+// loads int64(300) into an int8 field as 44, which looks like real data. A
+// number that does not fit is skipped, like any value that cannot convert.
+// A fraction is not a reason to skip a number: 8.5 loads into an int field
+// as 8. A type t that is not numeric fits every value.
+func numberFits(src reflect.Value, t reflect.Type) bool {
+	target := reflect.Zero(t)
+	switch {
+	case target.CanInt():
+		number, ok := wholeInt64(src)
+		return ok && !target.OverflowInt(number)
+	case target.CanUint():
+		number, ok := wholeUint64(src)
+		return ok && !target.OverflowUint(number)
+	case target.CanFloat() && src.CanFloat():
+		return !target.OverflowFloat(src.Float())
+	default:
+		return true
+	}
+}
+
+// wholeInt64 returns the number src as an int64, without its fraction. The
+// second return is false when src is not in the int64 range.
+func wholeInt64(src reflect.Value) (int64, bool) {
+	switch {
+	case src.CanInt():
+		return src.Int(), true
+	case src.CanUint():
+		number := src.Uint()
+		if number > math.MaxInt64 {
+			return 0, false
+		}
+		return int64(number), true
+	default:
+		// MaxInt64 is not exact as a float64, but MaxInt64+1 is, so the upper
+		// bound is exclusive. NaN fails both comparisons.
+		whole := math.Trunc(src.Float())
+		inRange := whole >= math.MinInt64 && whole < math.MaxInt64+1
+		if !inRange {
+			return 0, false
+		}
+		return int64(whole), true
+	}
+}
+
+// wholeUint64 is wholeInt64 for the uint64 range.
+func wholeUint64(src reflect.Value) (uint64, bool) {
+	switch {
+	case src.CanUint():
+		return src.Uint(), true
+	case src.CanInt():
+		number := src.Int()
+		if number < 0 {
+			return 0, false
+		}
+		return uint64(number), true
+	default:
+		whole := math.Trunc(src.Float())
+		inRange := whole >= 0 && whole < math.MaxUint64+1
+		if !inRange {
+			return 0, false
+		}
+		return uint64(whole), true
+	}
 }
 
 // convertFieldValue converts src into a value of t. Slices are converted
