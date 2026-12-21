@@ -139,6 +139,13 @@ err := driver.Create(db, &newUser)
 // (assuming other fields have omitempty)
 ```
 
+### Numbers that do not fit the field
+
+A stored number that is out of range for its struct field is not loaded, and the field keeps its zero
+value. For example, the stored number `300` does not load into an `int8` field. The driver gives no
+error, and a later `Save` writes the zero value. Use a field type that holds every stored number. A
+float with a fraction loads into an integer field without the fraction: `8.5` loads as `8`.
+
 ### Custom Property Serialization
 
 Gremlin property values must be primitives, so types it cannot store natively (maps, nested
