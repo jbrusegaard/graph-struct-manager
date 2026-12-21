@@ -63,12 +63,16 @@ type gremlinTagOptions struct {
 	name      string
 	omitEmpty bool
 	unmapped  bool
+	// dropNil makes an update drop the stored property when the field is a
+	// nil pointer. Without it, a nil pointer field keeps the stored value.
+	dropNil bool
 }
 
 // parseGremlinTag parses a gremlin tag and returns the property name and options
 // Examples:
 //   - "field_name" -> {name: "field_name", omitEmpty: false}
 //   - "field_name,omitempty" -> {name: "field_name", omitEmpty: true}
+//   - "field_name,dropnil" -> {name: "field_name", dropNil: true}
 func parseGremlinTag(tag string) gremlinTagOptions {
 	parts := splitTag(tag)
 
@@ -85,6 +89,9 @@ func parseGremlinTag(tag string) gremlinTagOptions {
 		}
 		if parts[i] == "unmapped" {
 			opts.unmapped = true
+		}
+		if parts[i] == "dropnil" {
+			opts.dropNil = true
 		}
 	}
 
