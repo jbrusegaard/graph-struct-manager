@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	gremlingo "github.com/apache/tinkerpop/gremlin-go/v3/driver"
+	"github.com/jbrusegaard/graph-struct-manager/comparator"
 	"github.com/jbrusegaard/graph-struct-manager/gremlin/driver"
 	"github.com/jbrusegaard/graph-struct-manager/gsmtypes"
 )
@@ -418,9 +419,156 @@ func orderByIDCheck[T any](
 	}
 }
 
+// orderKeepItem has fields that an element can lack: a nil any value is not
+// stored, status is a field that the model got after the element was
+// written, and last_modified is not written, because tracking is off.
+type orderKeepItem struct {
+	gsmtypes.Vertex
+
+	Name   string `gremlin:"name"`
+	Val    any    `gremlin:"val"`
+	Status string `gremlin:"status"`
+	Links  int    `gremlinSubTraversal:"links"`
+}
+
+func (orderKeepItem) Label() string { return "order_keep" }
+
+func (orderKeepItem) LastModifiedProperty() string { return "" }
+
+// seedOrderKeep writes three vertices with a raw traversal, as an older
+// model without status wrote them. The vertex b has no val. The number of
+// order_keep_link edges out of a, b and c is 1, 2 and 0.
+func seedOrderKeep(t *testing.T, db *driver.GremlinDriver) {
+	t.Helper()
+	t.Cleanup(func() { cleanDB(t) })
+	err := <-db.G().
+		AddV("order_keep").Property("name", "a").Property("val", 1).As("a").
+		AddV("order_keep").Property("name", "b").As("b").
+		AddV("order_keep").Property("name", "c").Property("val", 3).As("c").
+		AddE("order_keep_link").From("a").To("c").
+		AddE("order_keep_link").From("b").To("a").
+		AddE("order_keep_link").From("b").To("c").
+		Iterate()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestOrderByKeepsElementsWithoutProperty checks that no terminal method
+// loses an element that does not have the order property, also when the
+// struct field looks like one that Save always writes.
+func TestOrderByKeepsElementsWithoutProperty(t *testing.T) {
+	db := openTestDB(t)
+
+	for _, field := range []string{"val", "status", "last_modified"} {
+		t.Run(field, func(t *testing.T) {
+			seedOrderKeep(t, db)
+			query := func() *driver.Query[orderKeepItem] {
+				return driver.Model[orderKeepItem](db).OrderBy(field, driver.Asc)
+			}
+			results, err := query().Find()
+			if err != nil {
+				t.Fatalf("Find() error = %v", err)
+			}
+			if len(results) != 3 {
+				t.Errorf("Find() gave %d elements, want 3", len(results))
+			}
+			if field == "val" && len(results) > 0 && results[0].Name != "b" {
+				t.Errorf("Find() first name = %s, want b (it has no val)", results[0].Name)
+			}
+			count, err := query().Count()
+			if err != nil {
+				t.Fatalf("Count() error = %v", err)
+			}
+			if count != 3 {
+				t.Errorf("Count() = %d, want 3", count)
+			}
+			if err = query().Delete(); err != nil {
+				t.Fatalf("Delete() error = %v", err)
+			}
+			left, err := driver.Model[orderKeepItem](db).Count()
+			if err != nil {
+				t.Fatalf("Count() after Delete() error = %v", err)
+			}
+			if left != 0 {
+				t.Errorf("Delete() left %d elements, want 0", left)
+			}
+		})
+	}
+}
+
+// TestOrderBySubTraversal checks that OrderBy on an AddSubTraversal alias
+// orders by the computed value, for reads and for writes.
+func TestOrderBySubTraversal(t *testing.T) {
+	db := openTestDB(t)
+	linkCount := func() *gremlingo.GraphTraversal {
+		return gremlingo.T__.OutE("order_keep_link").Count()
+	}
+	// The first linked name: a gives c, b gives a, and c gives no value.
+	linkedName := func() *gremlingo.GraphTraversal {
+		return gremlingo.T__.Out("order_keep_link").Values("name").
+			Order().By(gremlingo.Order.Asc).Limit(1)
+	}
+	tests := []struct {
+		name  string
+		alias string
+		sub   func() *gremlingo.GraphTraversal
+		order driver.GremlinOrder
+		want  []string
+	}{
+		{"number, ascending", "links", linkCount, driver.Asc, []string{"c", "a", "b"}},
+		{"number, descending", "links", linkCount, driver.Desc, []string{"b", "a", "c"}},
+		{"no value is first", "linked", linkedName, driver.Asc, []string{"c", "b", "a"}},
+		{"no value is last", "linked", linkedName, driver.Desc, []string{"a", "b", "c"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			seedOrderKeep(t, db)
+			query := func() *driver.Query[orderKeepItem] {
+				return driver.Model[orderKeepItem](db).
+					AddSubTraversal(test.alias, test.sub()).
+					OrderBy(test.alias, test.order)
+			}
+			results, err := query().Find()
+			if err != nil {
+				t.Fatalf("Find() error = %v", err)
+			}
+			names := make([]string, 0, len(results))
+			for _, result := range results {
+				names = append(names, result.Name)
+			}
+			if !slices.Equal(names, test.want) {
+				t.Errorf("Find() names = %v, want %v", names, test.want)
+			}
+			first, err := query().Take()
+			if err != nil {
+				t.Fatalf("Take() error = %v", err)
+			}
+			if first.Name != test.want[0] {
+				t.Errorf("Take() name = %s, want %s", first.Name, test.want[0])
+			}
+			if err = query().Limit(1).Delete(); err != nil {
+				t.Fatalf("Delete() error = %v", err)
+			}
+			deleted, err := driver.Model[orderKeepItem](db).
+				Where("name", comparator.EQ, test.want[0]).Count()
+			if err != nil {
+				t.Fatalf("Count() error = %v", err)
+			}
+			left, err := driver.Model[orderKeepItem](db).Count()
+			if err != nil {
+				t.Fatalf("Count() error = %v", err)
+			}
+			if deleted != 0 || left != 2 {
+				t.Errorf("Limit(1).Delete() left %d elements, %d of them %s; want 2 and 0",
+					left, deleted, test.want[0])
+			}
+		})
+	}
+}
+
 // TestOrderByTranslation checks the exact order step, without a server.
-// A field that Save always writes has the plain step. A field that can be
-// absent has the step with two keys, which keeps every element.
+// Every property has the step with two keys, which keeps every element.
 func TestOrderByTranslation(t *testing.T) {
 	const start = "g.V().hasLabel('order_kinds').order()"
 	twoKeys := func(field, direction string) string {
@@ -433,14 +581,13 @@ func TestOrderByTranslation(t *testing.T) {
 		order driver.GremlinOrder
 		want  string
 	}{
-		{"field that is always written, ascending", "name", driver.Asc, ".by('name',asc)"},
-		{"field that is always written, descending", "name", driver.Desc, ".by('name',desc)"},
-		{"created_at of the embedded Vertex", "created_at", driver.Asc, ".by('created_at',asc)"},
+		{"field that is always written, ascending", "name", driver.Asc, twoKeys("name", "asc")},
+		{"field that is always written, descending", "name", driver.Desc, twoKeys("name", "desc")},
 		{
 			"last_modified of the embedded Vertex",
 			"last_modified",
 			driver.Desc,
-			".by('last_modified',desc)",
+			twoKeys("last_modified", "desc"),
 		},
 		{"id, ascending", "id", driver.Asc, ".by(id,asc)"},
 		{"id, descending", "id", driver.Desc, ".by(id,desc)"},
@@ -472,7 +619,7 @@ func TestOrderByTranslation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("translate: %v", err)
 		}
-		if want := start + ".by('name',asc).skip(2).limit(5)"; got != want {
+		if want := start + twoKeys("name", "asc") + ".skip(2).limit(5)"; got != want {
 			t.Errorf("traversal = %s, want %s", got, want)
 		}
 	})

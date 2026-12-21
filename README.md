@@ -1322,12 +1322,12 @@ youngUsers := driver.Model[TestVertex](db).
 and `Range`.
 
 - `OrderBy("id", ...)` orders by the element ID.
-- For a field that can be absent (a pointer, slice, map or `omitempty` field, or a property that is
-  not in the struct), an element that does not have the property stays in the result. Such elements
-  are first for `driver.Asc` and last for `driver.Desc`.
-- For a field that `Save` always writes, an element that does not have the property is not in the
-  result. This occurs only if something other than GSM wrote the element.
-
+- `OrderBy` on an `AddSubTraversal` alias orders by the computed value.
+- An element that does not have the property stays in the result, for example when the value was nil
+  or when the element is older than the field. Such elements are first for `driver.Asc` and last for
+  `driver.Desc`. To leave them out, add `WhereTraversal(gremlingo.T__.Has("age"))`.
+- The order step uses a traversal as its key, so a server possibly does not use a property index
+  for it.
 
 ### Find
 
