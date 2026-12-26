@@ -56,7 +56,7 @@ func (rq *RawQuery) Next() (*gremlingo.Result, error) {
 	}
 	traversal := rq.traversal.ElementMap()
 	rq.db.logTraversal(traversal)
-	result, err := traversal.Next()
+	result, err := nextResult(traversal)
 	if err != nil {
 		return nil, fmt.Errorf("raw query next label %s: %w", rq.label, err)
 	}
