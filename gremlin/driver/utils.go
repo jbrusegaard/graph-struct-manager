@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"time"
 
 	gremlingo "github.com/apache/tinkerpop/gremlin-go/v3/driver"
 	"github.com/jbrusegaard/graph-struct-manager/gsmtypes"
@@ -271,6 +272,95 @@ func maybeSerializeValue(value any) (any, bool, error) {
 	}
 	serialized, err := serializeGremlinValue(rv)
 	return serialized, true, err
+}
+
+// basicTypes holds the basic types that gremlin-go can send.
+var basicTypes = []reflect.Type{
+	reflect.TypeFor[bool](),
+	reflect.TypeFor[string](),
+	reflect.TypeFor[int](),
+	reflect.TypeFor[int8](),
+	reflect.TypeFor[int16](),
+	reflect.TypeFor[int32](),
+	reflect.TypeFor[int64](),
+	reflect.TypeFor[uint](),
+	reflect.TypeFor[uint8](),
+	reflect.TypeFor[uint16](),
+	reflect.TypeFor[uint32](),
+	reflect.TypeFor[uint64](),
+	reflect.TypeFor[float32](),
+	reflect.TypeFor[float64](),
+}
+
+var gremlinGoPkgPath = reflect.TypeFor[gremlingo.Vertex]().PkgPath()
+
+// basicTypeOf returns the plain type for a named basic type, for example
+// string for `type Origin string`. All other types are returned unchanged,
+// and so are the named types that must keep their identity:
+//   - time.Duration and the gremlin-go enums, which gremlin-go sends as their
+//     own Gremlin types.
+//   - types that implement gsmtypes.SerializerType. The plain value is not
+//     what such a type stores, so the "unknown data type" error of gremlin-go
+//     is better than a wrong value.
+func basicTypeOf(t reflect.Type) reflect.Type {
+	if t == reflect.TypeFor[time.Duration]() ||
+		t.PkgPath() == gremlinGoPkgPath ||
+		reflect.PointerTo(t).Implements(serializerInterfaceType) {
+		return t
+	}
+	for _, basic := range basicTypes {
+		if t.Kind() == basic.Kind() {
+			return basic
+		}
+	}
+	return t
+}
+
+// toBasicValue converts a value of a named basic type, or a slice of them, to
+// the plain type. gremlin-go selects a serializer by an exact type match, so
+// it rejects a value of `type Origin string` ("E0407: unknown data type to
+// serialize"). A pointer to such a value gives the plain value. A value that
+// needs no conversion is returned unchanged.
+//
+// Call it after the gsmtypes.SerializerType check, because a serializer
+// decides the stored value of its type.
+func toBasicValue(value any) any {
+	rv := concreteValue(reflect.ValueOf(value))
+	if !rv.IsValid() {
+		return value
+	}
+	if rv.Kind() == reflect.Slice {
+		return toBasicSlice(value, rv)
+	}
+	if basic := basicTypeOf(rv.Type()); basic != rv.Type() {
+		return rv.Convert(basic).Interface()
+	}
+	return value
+}
+
+// toBasicSlice is toBasicValue for a slice. rv is the slice in value.
+func toBasicSlice(value any, rv reflect.Value) any {
+	if rv.Len() == 0 || reflect.PointerTo(rv.Type()).Implements(serializerInterfaceType) {
+		return value
+	}
+	elemType := rv.Type().Elem()
+	if elemType.Kind() == reflect.Interface {
+		// Each element of a []any has its own type.
+		converted := make([]any, rv.Len())
+		for i := range converted {
+			converted[i] = toBasicValue(rv.Index(i).Interface())
+		}
+		return converted
+	}
+	basic := basicTypeOf(elemType)
+	if basic == elemType {
+		return value
+	}
+	converted := reflect.MakeSlice(reflect.SliceOf(basic), rv.Len(), rv.Len())
+	for i := range rv.Len() {
+		converted.Index(i).Set(rv.Index(i).Convert(basic))
+	}
+	return converted.Interface()
 }
 
 // deserializeGremlinValue loads a raw gremlin property value into a field
@@ -672,7 +762,7 @@ func structToMap(
 		}
 
 		// Use the gremlin tag as the property name
-		mapValue[fieldSchema.tagName] = fieldValue.Interface()
+		mapValue[fieldSchema.tagName] = toBasicValue(fieldValue.Interface())
 	}
 
 	return mapValue, nil
