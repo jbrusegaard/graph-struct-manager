@@ -711,22 +711,28 @@ func validateStructPointerWithAnonymousVertex(value any) error {
 	return errors.New("struct must contain anonymous types.Vertex field")
 }
 
-func nextWithDefaultValue[T any](
-	query *gremlingo.GraphTraversal,
-	defaultVal T,
-) (*gremlingo.Result, T, error) {
+// nextResult returns the next result of query. It gives errGremlinNotFound
+// when the query ran and found nothing.
+//
+// It replaces query.Next, which hides a server error: when the server rejects
+// a traversal, gremlin-go closes the result set with no results and keeps the
+// error on it. Next then returns "no results left" for a query that failed.
+func nextResult(query *gremlingo.GraphTraversal) (*gremlingo.Result, error) {
 	set, err := query.GetResultSet()
 	if err != nil {
-		return nil, defaultVal, fmt.Errorf("get result set: %w", err)
+		return nil, fmt.Errorf("get result set: %w", err)
 	}
 	if set.IsEmpty() {
-		return nil, defaultVal, nil
+		if serverErr := set.GetError(); serverErr != nil {
+			return nil, fmt.Errorf("read result: %w", serverErr)
+		}
+		return nil, errGremlinNotFound
 	}
 	result, _, err := set.One()
 	if err != nil {
-		return nil, defaultVal, fmt.Errorf("read one result: %w", err)
+		return nil, fmt.Errorf("read result: %w", err)
 	}
-	return result, defaultVal, nil
+	return result, nil
 }
 
 func SliceToAnySlice[T any](slice []T) []any {

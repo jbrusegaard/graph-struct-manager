@@ -65,7 +65,7 @@ func updateVertex[T any](db *GremlinDriver, value *T) error {
 	}
 	query = handlePropertyUpdate(db, mapValue, query)
 	db.logTraversal(query)
-	_, err = query.Next()
+	_, err = nextResult(query)
 	if err != nil {
 		return fmt.Errorf("update vertex %v: %w", id, err)
 	}
@@ -108,7 +108,7 @@ func createVertex[T any](db *GremlinDriver, value *T) error {
 	}
 	query = query.Id()
 	db.logTraversal(query)
-	vertexID, err := query.Next()
+	vertexID, err := nextResult(query)
 	if err != nil {
 		return fmt.Errorf("create vertex: %w", err)
 	}

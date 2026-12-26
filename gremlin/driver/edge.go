@@ -84,7 +84,7 @@ func createEdge[E any](db *GremlinDriver, value *E, from any, to any) error {
 	}
 	query = query.Id()
 	db.logTraversal(query)
-	edgeID, err := query.Next()
+	edgeID, err := nextResult(query)
 	if err != nil {
 		if isGremlinNotFoundErr(err) {
 			// Gremlin reports empty-endpoint traversal failures identically
@@ -126,7 +126,7 @@ func updateEdge[E any](db *GremlinDriver, value *E) error {
 	query := db.g.E(id).HasLabel(label)
 	query = applyEdgeProperties(query, mapValue)
 	db.logTraversal(query)
-	if _, err = query.Next(); err != nil {
+	if _, err = nextResult(query); err != nil {
 		return fmt.Errorf("update edge %v: %w", id, err)
 	}
 	return runAfterUpdateHook(db, value)
