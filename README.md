@@ -214,6 +214,28 @@ loaded, err := driver.Model[Server](db).ID(server.ID)
 - Serialization and deserialization errors abort the operation and are returned with the
   property name wrapped in the error
 
+### Named Basic Types
+
+A field can have a named string, boolean, integer or float type, for example
+`type Origin string`. A pointer to such a type and a slice of such a type also work. The plain
+value is stored: `Origin("import")` is stored as `"import"`, and `time.March` is stored as the
+number `3`, not as the text of its `String()` method. `Update`, `Updates` and `Where` accept the
+same types:
+
+```go
+type Origin string
+
+users := driver.Model[User](db).
+    Where("origin", comparator.IN, []Origin{"import", "manual"})
+```
+
+- `time.Duration` is stored as a duration, not as a number.
+- A type that implements `gsmtypes.SerializerType` is stored as its serializer gives it (see
+  above). The elements of a slice are not serialized one by one, so a slice of such a type gives
+  an error. Implement `SerializerType` on the slice type instead.
+- Named types in a map (`map[string]Origin`), in an array, and as the argument of `ID` and `IDs`
+  are not converted. Convert these to the plain type first.
+
 ### Custom Labels
 
 You can provide a custom label for your vertex by implementing the `Label()` method on your struct. This is useful when you need a specific label that differs from the normalized struct name, or when you want more control over the label format.

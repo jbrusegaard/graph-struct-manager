@@ -255,7 +255,7 @@ func (q *Query[T]) Where(field string, operator comparator.Comparator, value any
 		q.setErr(fmt.Errorf("where %s: serialize value: %w", field, err))
 		return q
 	}
-	predicate, err := conditionPredicate(operator, serialized)
+	predicate, err := conditionPredicate(operator, toBasicValue(serialized))
 	if err != nil {
 		q.setErr(fmt.Errorf("where %s: operator %q: %w", field, operator, err))
 		return q
@@ -656,7 +656,7 @@ func (q *Query[T]) Updates(properties map[string]any) error {
 		if err != nil {
 			return fmt.Errorf("serialize property %q: %w", key, err)
 		}
-		values[key] = value
+		values[key] = toBasicValue(value)
 		if serialized {
 			// Serialized values are always strings (SerializerType contract).
 			fieldTypes[key] = reflect.TypeFor[string]()
